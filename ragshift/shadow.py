@@ -79,8 +79,11 @@ def run_shadow(engine: Engine, mixed: bool = True) -> ShadowResult:
     full = (1 << n) - 1
     masks = range(1 << n) if mixed else sorted({0, full})
     setups: dict[int, SetupResult] = {}
-    for mask in masks:
-        switched = [c for i, c in enumerate(comps) if mask >> i & 1]
+    masks = list(masks)
+    for i, mask in enumerate(masks, start=1):
+        switched = [c for j, c in enumerate(comps) if mask >> j & 1]
         pipeline = mix(base, cand, switched)
-        setups[mask] = engine.run_setup(pipeline, setup_name(comps, mask), mask)
+        name = setup_name(comps, mask)
+        engine.reporter.step(f"Setup {i}/{len(masks)}: {name}")
+        setups[mask] = engine.run_setup(pipeline, name, mask)
     return ShadowResult(components=comps, setups=setups)

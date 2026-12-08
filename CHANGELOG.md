@@ -16,6 +16,12 @@ All notable changes are listed here. The format follows
   non-inferiority) plus the labelled verdict when qrels exist; recommends the smallest
   index that passes, with $/month savings and size projections. Configured under
   `shrink:` in `ragshift.yaml`; a shrink-only config needs no `candidate`.
+- New CLI experience: live spinners and progress bars per stage and embedding job,
+  verdict badges, Shapley blame as diverging bars, index-size bars for shrink. Falls back
+  to plain one-line-per-stage output in CI logs; `--quiet`, `--no-color` / `NO_COLOR`.
+- `ragshift shrink` (`--methods` to override), `ragshift doctor`, `ragshift run --json`.
+- Exit code 2 for missing model support, 130 on Ctrl-C (cached work is kept).
+- `ragshift.progress.Reporter`: progress hooks for library users.
 
 ### Changed
 - Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,

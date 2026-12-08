@@ -109,8 +109,18 @@ def test_cli_run_and_exit_code(tmp_path, monkeypatch):
     runner = CliRunner()
     assert runner.invoke(app, ["init", "--toy"]).exit_code == 0
     result = runner.invoke(app, ["run", "ragshift.yaml"])
-    assert "Verdict:" in result.output
     assert result.exit_code in (0, 1)
+    assert any(f" {v} " in result.output for v in ("PASS", "WARN", "BLOCK", "INCONCLUSIVE"))
+    assert "Who caused it" in result.output
+
+    as_json = runner.invoke(app, ["run", "ragshift.yaml", "--json", "--out", "o"])
+    proof = json.loads(as_json.stdout)
+    assert proof["verdict"]["exit_code"] == as_json.exit_code
+
+    shrunk = runner.invoke(app, ["--quiet", "shrink", "ragshift.yaml", "-m", "int8,binary"])
+    assert shrunk.exit_code in (0, 1) and "kept@10" in shrunk.output
+    assert runner.invoke(app, ["shrink", "ragshift.yaml", "-m", "int4"]).exit_code == 2
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
     bad = tmp_path / "bad.yaml"
     bad.write_text("baseline: {embedder: {model: hash}}\ncandidate: {retriver: {}}\n")
     assert runner.invoke(app, ["run", str(bad)]).exit_code == 2

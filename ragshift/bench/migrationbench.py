@@ -14,6 +14,7 @@ from pathlib import Path
 from ragshift.api import run
 from ragshift.cache import Cache
 from ragshift.config import parse_config
+from ragshift.progress import Reporter
 
 DEFAULT_EMBEDDER = "BAAI/bge-small-en-v1.5"  # needs a query prefix, so fault 1 is meaningful
 WEAK_EMBEDDER = "sentence-transformers/paraphrase-MiniLM-L3-v2"
@@ -73,6 +74,18 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
+class _Quiet(Reporter):
+    """Inside a scenario, show embedding bars but not every setup step."""
+
+    def __init__(self, outer: Reporter | None):
+        self.outer = outer
+
+    def task(self, description: str, total: int):
+        if self.outer is None:
+            return super().task(description, total)
+        return self.outer.task(description, total)
+
+
 @dataclass
 class BenchRow:
     scenario: Scenario
@@ -109,13 +122,15 @@ def run_bench(
     max_queries: int | None = None,
     cache_dir: str = ".ragshift",
     scenarios: list[Scenario] | None = None,
-    progress=print,
+    reporter: Reporter | None = None,
 ) -> list[BenchRow]:
     dataset = dataset or {"kind": "beir", "name": "scifact"}
     cache = Cache(Path(cache_dir))  # shared, so the baseline is embedded once
     rows = []
-    for sc in scenarios or SCENARIOS:
-        progress(f"[bench] {sc.name}: {sc.description}")
+    todo = scenarios or SCENARIOS
+    for i, sc in enumerate(todo, start=1):
+        if reporter is not None:
+            reporter.step(f"Scenario {i}/{len(todo)}: {sc.name}")
         data = base_config(dataset, embedder, max_queries, cache_dir)
         cand = {k: dict(v) for k, v in sc.candidate.items()}
         if cand.get("embedder", {}).get("model") == WEAK_EMBEDDER:
@@ -123,7 +138,7 @@ def run_bench(
         data["candidate"] = cand
         data["gate"] = {**data["gate"], "metric": sc.metric}
         cfg = parse_config(data)
-        res = run(cfg, cache=cache, do_recommend=False, write=False)
+        res = run(cfg, cache=cache, do_recommend=False, write=False, reporter=_Quiet(reporter))
         main = res.attribution.main_cause
         blamed = main.component if main is not None and abs(main.value) > 1e-12 else None
         if sc.fault is None:

@@ -1,21 +1,36 @@
-"""Command line: ragshift init | preview | run | recommend | bench."""
+"""Command line: ragshift init | preview | run | recommend | shrink | bench | doctor.
+
+Exit codes: 0 success or a passing gate; 1 the gate failed (verdict in gate.fail_on, or
+no compression passed); 2 invalid config or missing dependency; 130 interrupted.
+"""
 
 from __future__ import annotations
 
+import importlib.util
+import platform
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 import typer
 from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 
 from ragshift import __version__
-from ragshift.config import ConfigError, load_config
+from ragshift.config import ConfigError, RagShiftConfig, load_config
+from ragshift.ui import LiveReporter, banner, make_console
+
+T = TypeVar("T")
 
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="RAGShift: cut RAG costs without breaking what works.",
+    rich_markup_mode="rich",
+    help="[bold]RAGShift[/bold]: cut RAG costs without breaking what works.",
 )
-console = Console(highlight=False, soft_wrap=True)
 
 STARTER = """\
 # ragshift.yaml: compare the pipeline you run today (baseline) with a change (candidate).
@@ -32,6 +47,12 @@ candidate:
 gate: {metric: ndcg@10, margin: 0.02, confidence: 0.95}
 costs: {prices_per_million_tokens: {}}    # empty = local models, cost 0
 recommend: {split_seed: 7, held_out: 0.5}
+# `ragshift shrink` compresses the baseline's vectors and checks what that costs.
+shrink:
+  methods: [float16, int8, binary+rescore, binary]   # also dims:256, dims:256+int8, ...
+  min_agreement: 0.9          # label-free gate: keep >= 90% of the float32 top-k
+  # price_per_gb_month: 0.25  # your vector-store price, for a $/month line
+  # project_vectors: 100000000
 """
 
 STARTER_TOY = """\
@@ -47,20 +68,51 @@ candidate:
   retriever: {top_k: 3}
 gate: {metric: ndcg@10, margin: 0.02, n_boot: 2000}
 recommend: {split_seed: 7, held_out: 0.5}
+shrink: {methods: [float16, int8, binary+rescore, binary], project_vectors: 10000000}
 """
 
 
-def _load(path: Path):
+@dataclass
+class State:
+    console: Console
+    quiet: bool = False
+
+
+state = State(make_console())
+
+
+def _fail(message: str, code: int, hint: str | None = None) -> typer.Exit:
+    body = f"[bad]{message}[/bad]" + (f"\n[muted]{hint}[/muted]" if hint else "")
+    Console(stderr=True, highlight=False).print(
+        Panel(body, border_style="red", title="error", title_align="left")
+    )
+    return typer.Exit(code)
+
+
+def _load(path: Path) -> RagShiftConfig:
     try:
         return load_config(path)
     except ConfigError as err:
-        console.print(f"[red]{err}[/red]")
-        raise typer.Exit(2) from None
+        raise _fail(str(err), 2, "Check the field names against `ragshift init`.") from None
+
+
+def _guarded(work: Callable[[], T]) -> T:
+    """Run one command's work and turn expected failures into clean messages."""
+    try:
+        return work()
+    except ConfigError as err:
+        raise _fail(str(err), 2) from None
+    except RuntimeError as err:
+        if "sentence-transformers" in str(err):
+            raise _fail(str(err), 2) from None
+        raise
+    except KeyboardInterrupt:
+        raise _fail("Interrupted. Cached work is kept; rerun to resume.", 130) from None
 
 
 def _version(value: bool) -> None:
     if value:
-        console.print(f"ragshift {__version__}")
+        print(f"ragshift {__version__}")
         raise typer.Exit()
 
 
@@ -69,8 +121,11 @@ def main(
     version: bool = typer.Option(
         False, "--version", callback=_version, is_eager=True, help="Show the version and exit."
     ),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="No progress animation."),
+    no_color: bool = typer.Option(False, "--no-color", help="Plain output (also: NO_COLOR=1)."),
 ) -> None:
-    pass
+    state.console = make_console(no_color=no_color)
+    state.quiet = quiet
 
 
 @app.command()
@@ -79,23 +134,29 @@ def init(
     toy: bool = typer.Option(False, "--toy", help="Write an offline demo config instead."),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing file."),
 ) -> None:
-    """Write a starter ragshift.yaml."""
+    """Write a starter [bold]ragshift.yaml[/bold]."""
     if path.exists() and not force:
-        console.print(f"[red]{path} already exists (use --force to overwrite)[/red]")
-        raise typer.Exit(1)
+        raise _fail(f"{path} already exists", 1, "Use --force to overwrite it.")
     path.write_text(STARTER_TOY if toy else STARTER, encoding="utf-8")
-    console.print(f"Wrote {path}. Next: ragshift preview {path}")
+    c = state.console
+    c.print(f"[good]Wrote {path}[/good]")
+    c.print(
+        f"[muted]Next:[/muted] ragshift preview {path}   [muted]or[/muted] ragshift shrink {path}"
+    )
 
 
 @app.command()
 def preview(config: Path = typer.Argument(..., help="Path to ragshift.yaml")) -> None:
     """Label-free: how many questions get different results."""
     from ragshift.api import preview as do_preview
-    from ragshift.report import preview_text
+    from ragshift.ui import render_preview
 
     cfg = _load(config)
-    pv = do_preview(cfg)
-    console.print(preview_text(pv, cfg.candidate.retriever.top_k))
+    c = state.console
+    banner(c, "preview")
+    with LiveReporter(c, enabled=not state.quiet) as rep:
+        pv = _guarded(lambda: do_preview(cfg, reporter=rep))
+    render_preview(c, pv, cfg.candidate.retriever.top_k)
 
 
 @app.command()
@@ -105,18 +166,22 @@ def run(
         None, "--recommend/--no-recommend", help="Override recommend.enabled."
     ),
     out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
+    json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
 ) -> None:
-    """Preview, shadow, prove, attribute, costs, recommend, report and gate."""
+    """Is the change safe? Verdict, blame, cost and the cheapest safe setup."""
     from ragshift.api import run as do_run
-    from ragshift.report import console_text
+    from ragshift.ui import render_run
 
     cfg = _load(config)
-    try:
-        result = do_run(cfg, do_recommend=recommend, out_dir=out)
-    except ConfigError as err:
-        console.print(f"[red]{err}[/red]")
-        raise typer.Exit(2) from None
-    console.print(console_text(result))
+    c = state.console
+    if not json_out:
+        banner(c, "migration check")
+    with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
+        result = _guarded(lambda: do_run(cfg, do_recommend=recommend, out_dir=out, reporter=rep))
+    if json_out:
+        _print_json(result.out_dir / "proof.json" if result.out_dir else None)
+    else:
+        render_run(c, result)
     raise typer.Exit(result.exit_code)
 
 
@@ -125,27 +190,80 @@ def recommend_cmd(
     config: Path = typer.Argument(..., help="Path to ragshift.yaml"),
     out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
 ) -> None:
-    """Cheapest setup that passes on held-out questions."""
+    """Every option the recommender weighed, cheapest first."""
     from ragshift.api import run as do_run
-    from ragshift.costs import human_bytes
     from ragshift.report import describe
+    from ragshift.ui import badge, signed
 
     cfg = _load(config)
-    result = do_run(cfg, do_recommend=True, out_dir=out)
+    c = state.console
+    banner(c, "recommend")
+    with LiveReporter(c, enabled=not state.quiet) as rep:
+        result = _guarded(lambda: do_run(cfg, do_recommend=True, out_dir=out, reporter=rep))
     rec = result.recommendation
     assert rec is not None
-    console.print(
-        f"Tuning on {rec.n_tune} questions, held-out check on {rec.n_held}, ranked by {rec.rank_by}"
+    from ragshift.costs import human_bytes
+
+    t = Table(
+        title=f"Ranked by {rec.rank_by}; tuned on {rec.n_tune}, checked on {rec.n_held} held-out",
+        title_justify="left",
+        header_style="muted",
     )
+    for col in ("", "setup", "index", "tuning", "", "held-out", ""):
+        t.add_column(col)
     for o in rec.options:
-        held = f"held-out {o.held_verdict} {o.held_delta:+.3f}" if o.held_verdict else ""
-        mark = "->" if o is rec.chosen else "  "
-        console.print(
-            f"{mark} {o.setup.name:<32} {human_bytes(o.setup.index_bytes):>9}  "
-            f"tune {o.tune_verdict:<12} {o.tune_delta:+.3f}  {held}"
+        held = [signed(o.held_delta), badge(o.held_verdict)] if o.held_verdict else ["", ""]
+        t.add_row(
+            "[good]*[/good]" if o is rec.chosen else "",
+            o.setup.name,
+            human_bytes(o.setup.index_bytes),
+            signed(o.tune_delta),
+            badge(o.tune_verdict),
+            *held,
         )
+    c.print(t)
     if rec.chosen is not None:
-        console.print(f"Recommended: {rec.chosen.setup.name} ({describe(rec.chosen.setup)})")
+        c.print(f"[good]Recommended:[/good] {rec.chosen.setup.name} ({describe(rec.chosen.setup)})")
+
+
+@app.command()
+def shrink(
+    config: Path = typer.Argument(..., help="Path to ragshift.yaml (uses the baseline)."),
+    methods: str | None = typer.Option(
+        None, "--methods", "-m", help="Comma-separated, e.g. int8,binary+rescore,dims:256+int8"
+    ),
+) -> None:
+    """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
+    from ragshift.api import shrink as do_shrink
+    from ragshift.ui import render_shrink
+
+    cfg = _load(config)
+    specs = [m.strip() for m in methods.split(",") if m.strip()] if methods else None
+    if specs is not None:
+        cfg = _load_override(cfg, specs)
+    c = state.console
+    banner(c, "shrink")
+    with LiveReporter(c, enabled=not state.quiet) as rep:
+        result = _guarded(lambda: do_shrink(cfg, reporter=rep))
+    render_shrink(c, result)
+    raise typer.Exit(0 if result.chosen is not None else 1)
+
+
+def _load_override(cfg: RagShiftConfig, specs: list[str]) -> RagShiftConfig:
+    from ragshift.config import parse_config
+
+    data = cfg.model_dump()
+    data["shrink"]["methods"] = specs
+    try:
+        return parse_config(data)
+    except ConfigError as err:
+        raise _fail(str(err), 2) from None
+
+
+def _print_json(path: Path | None) -> None:
+    if path is None or not path.exists():
+        raise _fail("no proof.json was written", 2)
+    sys.stdout.write(path.read_text(encoding="utf-8") + "\n")
 
 
 @app.command()
@@ -158,15 +276,59 @@ def bench(
     max_queries: int | None = typer.Option(None, help="Use only the first N questions."),
     out: Path = typer.Option(Path("bench_results.md"), help="Markdown results file."),
 ) -> None:
-    """Run MigrationBench: planted faults plus a no-op control."""
+    """MigrationBench: planted faults with decoys, plus a no-op control."""
     from ragshift.bench.migrationbench import bench_markdown, run_bench
 
+    c = state.console
+    banner(c, f"MigrationBench on {dataset}")
     ds = {"kind": "toy"} if dataset == "toy" else {"kind": "beir", "name": dataset}
-    rows = run_bench(ds, embedder, weak_embedder, max_queries, progress=console.print)
+    with LiveReporter(c, enabled=not state.quiet) as rep:
+        rows = _guarded(lambda: run_bench(ds, embedder, weak_embedder, max_queries, reporter=rep))
     md = bench_markdown(rows, dataset)
     out.write_text(md, encoding="utf-8")
-    console.print(md)
-    console.print(f"Wrote {out}")
+    c.print(md)
+    c.print(f"[muted]Wrote {out}[/muted]")
+
+
+@app.command()
+def doctor() -> None:
+    """Check the environment: Python, optional model support, cache and TLS."""
+    import ssl
+
+    from ragshift.data import data_home
+
+    c = state.console
+    banner(c, "doctor")
+    t = Table(show_header=False, box=None, pad_edge=False)
+    t.add_column(style="muted")
+    t.add_column()
+
+    def ok(flag: bool, yes: str, no: str) -> str:
+        return f"[good]{yes}[/good]" if flag else f"[warn]{no}[/warn]"
+
+    t.add_row("python", f"{platform.python_version()} ({sys.executable})")
+    t.add_row("platform", platform.platform())
+    has_st = importlib.util.find_spec("sentence_transformers") is not None
+    t.add_row(
+        "real models",
+        ok(
+            has_st,
+            "sentence-transformers installed",
+            "not installed: pip install 'ragshift[models]'",
+        ),
+    )
+    has_ts = importlib.util.find_spec("truststore") is not None
+    t.add_row(
+        "TLS trust",
+        ok(has_ts, "OS trust store (truststore)", f"Python default ({ssl.OPENSSL_VERSION})"),
+    )
+    t.add_row("dataset cache", str(data_home()))
+    cache = Path(".ragshift")
+    size = sum(f.stat().st_size for f in cache.rglob("*") if f.is_file()) if cache.exists() else 0
+    from ragshift.costs import human_bytes
+
+    t.add_row("run cache", f"{cache.resolve()} ({human_bytes(size)})")
+    c.print(t)
 
 
 if __name__ == "__main__":

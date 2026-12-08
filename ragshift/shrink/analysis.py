@@ -16,7 +16,6 @@ The recommendation is the smallest index whose deciding verdict is PASS.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -30,8 +29,6 @@ from ragshift.shrink.methods import Method, parse_method
 from ragshift.shrink.retriever import CompressedDenseRetriever
 from ragshift.stats import Interval, bootstrap_indices, mde, paired_bootstrap
 from ragshift.verdict import decide
-
-Progress = Callable[[str], None]
 
 GB = 1024**3
 
@@ -157,12 +154,11 @@ def compressed_rankings(eng: Engine, p: PipelineConfig, method: Method) -> dict[
 def run_shrink(
     eng: Engine,
     methods: list[str] | None = None,
-    progress: Progress | None = None,
 ) -> ShrinkResult:
     cfg = eng.config
     p = cfg.baseline
     _check_pipeline(p)
-    say = progress or (lambda _msg: None)
+    say = eng.reporter.step
     sc, gate = cfg.shrink, cfg.gate
     specs = methods or sc.methods
     parsed: list[Method] = []
@@ -171,7 +167,7 @@ def run_shrink(
         if not m.is_reference and m not in parsed:
             parsed.append(m)
 
-    say("reference: float32 search")
+    say("Reference search (float32)")
     ref_rank = eng.rank(p)
     vectors = eng.passage_vectors(p.chunker, p.embedder)["vectors"]  # type: ignore[arg-type]
     n_vec, dim = int(vectors.shape[0]), int(vectors.shape[1])
@@ -185,8 +181,8 @@ def run_shrink(
     ref_scores = score_queries(gate.metric, ref_rank, eng.dataset.qrels, qids) if labelled else None
 
     results: list[MethodResult] = []
-    for m in parsed:
-        say(f"compress + search: {m.spec}")
+    for i, m in enumerate(parsed, start=1):
+        say(f"Method {i}/{len(parsed)}: {m.spec}")
         new_rank = compressed_rankings(eng, p, m)
         agr = agreement_at_k(ref_rank, new_rank, qids, k)
         d = agr - 1.0
