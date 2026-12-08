@@ -2,7 +2,7 @@
 
 __version__ = "0.1.0"
 
-from ragshift.api import RunResult, preview, recommend, run  # noqa: E402
+from ragshift.api import RunResult, preview, recommend, run, shrink  # noqa: E402
 from ragshift.config import ConfigError, RagShiftConfig, load_config, parse_config  # noqa: E402
 
 __all__ = [
@@ -14,4 +14,5 @@ __all__ = [
     "preview",
     "recommend",
     "run",
+    "shrink",
 ]
