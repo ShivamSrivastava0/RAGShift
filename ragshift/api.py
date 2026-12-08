@@ -178,16 +178,25 @@ def shrink(
     cache: Cache | None = None,
     *,
     methods: list[str] | None = None,
+    write: bool = True,
+    out_dir: str | Path | None = None,
     reporter: Reporter | None = None,
 ):
     """Compress the baseline's vectors with each method and check what it costs.
 
     Works without labels (agreement with the float32 top-k); with labels it also gates
     the labelled metric. Returns a `ShrinkResult`; `.chosen` is the smallest safe index.
+    Writes report.md and proof.json unless `write=False`.
     """
     from ragshift.shrink.analysis import run_shrink
 
-    return run_shrink(_engine(config, dataset, cache, reporter), methods)
+    result = run_shrink(_engine(config, dataset, cache, reporter), methods)
+    if write:
+        from ragshift.shrink.report import write_outputs
+
+        root = Path(out_dir) if out_dir else Path(config.cache_dir) / "shrink" / result.created
+        result.out_dir = write_outputs(result, root)
+    return result
 
 
 __all__ = ["RunResult", "preview", "run", "recommend", "shrink", "setup_name"]

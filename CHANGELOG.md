@@ -22,6 +22,10 @@ All notable changes are listed here. The format follows
 - `ragshift shrink` (`--methods` to override), `ragshift doctor`, `ragshift run --json`.
 - Exit code 2 for missing model support, 130 on Ctrl-C (cached work is kept).
 - `ragshift.progress.Reporter`: progress hooks for library users.
+- Shrink writes `report.md` (PR-ready table, recommendation, method notes) and
+  `proof.json` (per-question agreement and scores, intervals, settings, savings).
+- `ragshift verify proof.json`: recomputes `proof_hash` to show whether a proof was
+  edited after it was written (a checksum, not a signature).
 
 ### Changed
 - Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,

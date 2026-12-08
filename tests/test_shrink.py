@@ -78,3 +78,22 @@ def test_hybrid_and_bm25(tmp_path):
     data["baseline"]["embedder"] = None
     with pytest.raises(ConfigError, match="nothing to shrink"):
         shrink(parse_config(data), cache=Cache(tmp_path))
+
+
+def test_shrink_writes_report_and_verifiable_proof(tmp_path):
+    import json
+
+    from ragshift.proofcheck import verify_proof
+
+    res = shrink(cfg(price_per_gb_month=1.0), cache=Cache(tmp_path / "c"), out_dir=tmp_path / "o")
+    proof_path = tmp_path / "o" / "proof.json"
+    md = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
+    assert md.startswith("## RAGShift shrink")
+    data = json.loads(proof_path.read_text(encoding="utf-8"))
+    assert data["kind"] == "shrink" and data["chosen"] == (res.chosen.spec if res.chosen else None)
+    assert set(data["per_question"]["q01"]["agreement"]) == {m.spec for m in res.methods}
+    assert verify_proof(proof_path).ok
+
+    data["methods"][0]["verdict"] = "PASS" if data["methods"][0]["verdict"] != "PASS" else "BLOCK"
+    proof_path.write_text(json.dumps(data), encoding="utf-8")
+    assert not verify_proof(proof_path).ok

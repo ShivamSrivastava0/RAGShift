@@ -121,6 +121,10 @@ def test_cli_run_and_exit_code(tmp_path, monkeypatch):
     assert shrunk.exit_code in (0, 1) and "kept@10" in shrunk.output
     assert runner.invoke(app, ["shrink", "ragshift.yaml", "-m", "int4"]).exit_code == 2
     assert runner.invoke(app, ["doctor"]).exit_code == 0
+    assert runner.invoke(app, ["verify", "o/proof.json"]).exit_code == 0
+    shrink_json = runner.invoke(app, ["shrink", "ragshift.yaml", "--json", "--out", "s"])
+    assert json.loads(shrink_json.stdout)["kind"] == "shrink"
+    assert runner.invoke(app, ["verify", "s/proof.json"]).exit_code == 0
     bad = tmp_path / "bad.yaml"
     bad.write_text("baseline: {embedder: {model: hash}}\ncandidate: {retriver: {}}\n")
     assert runner.invoke(app, ["run", str(bad)]).exit_code == 2
