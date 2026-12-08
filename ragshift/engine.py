@@ -26,6 +26,7 @@ from ragshift.pipeline.retrievers import (
     HybridRetriever,
     Retriever,
 )
+from ragshift.progress import SILENT, Reporter
 
 
 @dataclass
@@ -50,8 +51,10 @@ class Engine:
         config: RagShiftConfig,
         dataset: Dataset | None = None,
         cache: Cache | None = None,
+        reporter: Reporter | None = None,
     ):
         self.config = config
+        self.reporter = reporter or SILENT
         self.dataset = dataset if dataset is not None else load_dataset(config.dataset)
         self.cache = cache if cache is not None else Cache(Path(config.cache_dir))
         self.data_fp = self.dataset.fingerprint()
@@ -76,7 +79,17 @@ class Engine:
         """Embed texts (prefixes already applied) through the model's text-addressed store:
         a text this model has embedded before, in any run or setup, is not embedded again."""
         store = self.cache.vectors(stable_hash(passage_identity(em)))
-        return store.encode(texts, lambda t: load_embedder(em).encode(t, em.batch_size))
+        return store.encode(texts, lambda t: self._embed_with_progress(em, t))
+
+    def _embed_with_progress(self, em: EmbedderConfig, texts: list[str]) -> np.ndarray:
+        model = load_embedder(em)
+        step = max(em.batch_size * 8, 256)
+        parts = []
+        with self.reporter.task(f"Embedding with {em.model}", len(texts)) as advance:
+            for i in range(0, len(texts), step):
+                parts.append(model.encode(texts[i : i + step], em.batch_size))
+                advance(len(texts[i : i + step]))
+        return np.concatenate(parts) if parts else np.zeros((0, model.dim), dtype=np.float32)
 
     def passage_vectors(self, ch: ChunkerConfig, em: EmbedderConfig) -> dict:
         def compute() -> dict:

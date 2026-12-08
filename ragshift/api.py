@@ -21,6 +21,7 @@ from ragshift.data import Dataset
 from ragshift.engine import Engine, SetupResult
 from ragshift.metrics import score_queries
 from ragshift.preview import PreviewResult, compare_rankings
+from ragshift.progress import Reporter
 from ragshift.recommend import Recommendation
 from ragshift.recommend import recommend as _recommend
 from ragshift.shadow import ShadowResult, run_shadow, setup_name
@@ -60,16 +61,29 @@ class RunResult:
         return exit_code(self.verdict, self.config.gate.fail_on)
 
 
-def _engine(config: RagShiftConfig, dataset: Dataset | None, cache: Cache | None) -> Engine:
-    return Engine(config, dataset, cache)
+def _engine(
+    config: RagShiftConfig,
+    dataset: Dataset | None,
+    cache: Cache | None,
+    reporter: Reporter | None = None,
+) -> Engine:
+    if reporter is not None and dataset is None:
+        reporter.step(f"Loading dataset ({config.dataset.name or config.dataset.kind})")
+    return Engine(config, dataset, cache, reporter)
 
 
 def preview(
-    config: RagShiftConfig, dataset: Dataset | None = None, cache: Cache | None = None
+    config: RagShiftConfig,
+    dataset: Dataset | None = None,
+    cache: Cache | None = None,
+    *,
+    reporter: Reporter | None = None,
 ) -> PreviewResult:
     """Label-free: retrieval only, for the baseline and the candidate."""
-    eng = _engine(config, dataset, cache)
+    eng = _engine(config, dataset, cache, reporter)
+    eng.reporter.step("Searching with the baseline")
     base = eng.rank(config.baseline)
+    eng.reporter.step("Searching with the candidate")
     cand = eng.rank(config.candidate)
     return compare_rankings(base, cand, eng.dataset.queries)
 
@@ -82,9 +96,10 @@ def run(
     do_recommend: bool | None = None,
     write: bool = True,
     out_dir: str | Path | None = None,
+    reporter: Reporter | None = None,
 ) -> RunResult:
     """Preview, shadow, prove, attribute, cost, recommend, and write the report and proof."""
-    eng = _engine(config, dataset, cache)
+    eng = _engine(config, dataset, cache, reporter)
     if not eng.dataset.has_labels:
         raise ConfigError("`run` needs relevance labels (qrels); `preview` works without them")
     gate = config.gate
@@ -98,6 +113,7 @@ def run(
     base, cand = shadow.baseline, shadow.candidate
     pv = compare_rankings(base.rankings, cand.rankings, eng.dataset.queries)
 
+    eng.reporter.step("Bootstrapping the verdict and Shapley blame")
     d = scores[cand.name] - scores[base.name]
     idx = bootstrap_indices(len(qids), gate.n_boot, gate.seed)
     diff = paired_bootstrap(d, confidence=gate.confidence, indices=idx)
@@ -110,6 +126,7 @@ def run(
     rec = None
     want_rec = config.recommend.enabled if do_recommend is None else do_recommend
     if want_rec:
+        eng.reporter.step("Finding the cheapest safe setup")
         options: list[SetupResult] = []
         if config.recommend.include_mixed:
             options.extend(s for m_, s in shadow.setups.items() if m_ != 0)
@@ -161,7 +178,7 @@ def shrink(
     cache: Cache | None = None,
     *,
     methods: list[str] | None = None,
-    progress=None,
+    reporter: Reporter | None = None,
 ):
     """Compress the baseline's vectors with each method and check what it costs.
 
@@ -170,7 +187,7 @@ def shrink(
     """
     from ragshift.shrink.analysis import run_shrink
 
-    return run_shrink(_engine(config, dataset, cache), methods, progress)
+    return run_shrink(_engine(config, dataset, cache, reporter), methods)
 
 
 __all__ = ["RunResult", "preview", "run", "recommend", "shrink", "setup_name"]
