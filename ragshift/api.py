@@ -155,4 +155,22 @@ def recommend(
     return run(config, dataset, cache, do_recommend=True, **kw).recommendation
 
 
-__all__ = ["RunResult", "preview", "run", "recommend", "setup_name"]
+def shrink(
+    config: RagShiftConfig,
+    dataset: Dataset | None = None,
+    cache: Cache | None = None,
+    *,
+    methods: list[str] | None = None,
+    progress=None,
+):
+    """Compress the baseline's vectors with each method and check what it costs.
+
+    Works without labels (agreement with the float32 top-k); with labels it also gates
+    the labelled metric. Returns a `ShrinkResult`; `.chosen` is the smallest safe index.
+    """
+    from ragshift.shrink.analysis import run_shrink
+
+    return run_shrink(_engine(config, dataset, cache), methods, progress)
+
+
+__all__ = ["RunResult", "preview", "run", "recommend", "shrink", "setup_name"]

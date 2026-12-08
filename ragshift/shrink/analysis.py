@@ -1,0 +1,234 @@
+"""Shrink analysis: compress the baseline's vectors with each method and measure the cost.
+
+For every method the same questions are searched twice, against the float32 index (the
+reference) and against the compressed one. Two checks, with the statistics of
+`ragshift run`:
+
+* Label-free agreement. a_q = |top-k(compressed) & top-k(float32)| / k per question; the
+  paired bootstrap gives a CI for the mean, and the non-inferiority rule on
+  d_q = a_q - 1 with margin 1 - min_agreement gives PASS / WARN / BLOCK / INCONCLUSIVE.
+  No labels needed, so it runs on real logged queries.
+* Labelled quality, when qrels exist: the usual gate on the chosen metric
+  (compressed minus float32, per question). This is the verdict that decides.
+
+The recommendation is the smallest index whose deciding verdict is PASS.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ragshift.config import ConfigError, PipelineConfig, RagShiftConfig
+from ragshift.engine import Engine
+from ragshift.metrics import score_queries
+from ragshift.pipeline.embedders import load_embedder
+from ragshift.pipeline.retrievers import HybridRetriever, Retriever
+from ragshift.shrink.methods import Method, parse_method
+from ragshift.shrink.retriever import CompressedDenseRetriever
+from ragshift.stats import Interval, bootstrap_indices, mde, paired_bootstrap
+from ragshift.verdict import decide
+
+Progress = Callable[[str], None]
+
+GB = 1024**3
+
+
+@dataclass
+class MethodResult:
+    method: Method
+    memory_bytes: int
+    disk_bytes: int
+    agreement: np.ndarray  # per question, in [0, 1]
+    agreement_ci: Interval
+    agreement_mde: float
+    agreement_verdict: str
+    top1_kept: float  # share of questions whose first result is unchanged
+    n_changed: int  # questions whose top-k set changed
+    scores: np.ndarray | None = None  # labelled metric per question
+    diff: Interval | None = None
+    mde: float | None = None
+    quality_verdict: str | None = None
+
+    @property
+    def spec(self) -> str:
+        return self.method.spec
+
+    @property
+    def verdict(self) -> str:
+        """The deciding verdict: labelled when labels exist, otherwise agreement."""
+        return self.quality_verdict or self.agreement_verdict
+
+
+@dataclass
+class ShrinkResult:
+    config: RagShiftConfig
+    pipeline: PipelineConfig
+    qids: list[str]
+    n_vectors: int
+    dim: int
+    top_k: int
+    metric: str | None  # None when the dataset has no labels
+    reference_scores: np.ndarray | None
+    reference_bytes: int
+    methods: list[MethodResult]
+    chosen: MethodResult | None
+    data_fingerprint: str
+    cache_stats: dict = field(default_factory=dict)
+
+    @property
+    def has_labels(self) -> bool:
+        return self.metric is not None
+
+    @property
+    def saved_bytes(self) -> int:
+        return self.reference_bytes - self.chosen.memory_bytes if self.chosen else 0
+
+    @property
+    def reduction(self) -> float:
+        """Index size of the chosen method as a fraction of float32 (1.0 if none chosen)."""
+        if not self.chosen or not self.reference_bytes:
+            return 1.0
+        return self.chosen.memory_bytes / self.reference_bytes
+
+    def monthly_saving(self) -> float | None:
+        price = self.config.shrink.price_per_gb_month
+        if price is None or self.chosen is None:
+            return None
+        return self.saved_bytes / GB * price
+
+    def projected(self, method: Method | None) -> tuple[int, int] | None:
+        """(float32 bytes, method bytes) at shrink.project_vectors vectors."""
+        n = self.config.shrink.project_vectors
+        if not n:
+            return None
+        ref = Method()
+        m = method or ref
+        return round(n * ref.bytes_per_vector(self.dim)), round(n * m.bytes_per_vector(self.dim))
+
+
+def agreement_at_k(
+    ref: dict[str, list[str]], new: dict[str, list[str]], qids: list[str], k: int
+) -> np.ndarray:
+    """Share of the reference top-k each question keeps (1.0 = same set)."""
+    out = np.empty(len(qids))
+    for i, q in enumerate(qids):
+        a = ref.get(q, [])[:k]
+        b = set(new.get(q, [])[:k])
+        out[i] = (sum(d in b for d in a) / len(a)) if a else 1.0
+    return out
+
+
+def _check_pipeline(p: PipelineConfig) -> None:
+    if p.retriever.kind == "bm25" or p.embedder is None:
+        raise ConfigError(
+            "shrink compresses embedding vectors; the baseline uses BM25 only, so there is "
+            "nothing to shrink. Use retriever.kind faiss or hybrid."
+        )
+
+
+def _compressed_retriever(eng: Engine, p: PipelineConfig, method: Method) -> Retriever:
+    em = p.embedder
+    assert em is not None
+    vectors = eng.passage_vectors(p.chunker, em)["vectors"]
+    dense = CompressedDenseRetriever(
+        eng.chunks(p.chunker),
+        vectors,
+        method,
+        lambda: load_embedder(em),
+        em.batch_size,
+        rescore_candidates=eng.config.shrink.rescore_multiplier * p.retriever.top_k,
+    )
+    if p.retriever.kind == "hybrid":
+        return HybridRetriever(dense, eng._bm25(p), p.retriever.alpha)  # type: ignore[arg-type]
+    return dense
+
+
+def compressed_rankings(eng: Engine, p: PipelineConfig, method: Method) -> dict[str, list[str]]:
+    ret = _compressed_retriever(eng, p, method)
+    k = p.retriever.top_k
+    idx = ret.rank(eng.query_texts, k, eng.query_prefix(p), eng.query_vectors(p))
+    doc_ids = ret.chunks.doc_ids
+    return {q: [doc_ids[i] for i in row] for q, row in zip(eng.qids, idx, strict=True)}
+
+
+def run_shrink(
+    eng: Engine,
+    methods: list[str] | None = None,
+    progress: Progress | None = None,
+) -> ShrinkResult:
+    cfg = eng.config
+    p = cfg.baseline
+    _check_pipeline(p)
+    say = progress or (lambda _msg: None)
+    sc, gate = cfg.shrink, cfg.gate
+    specs = methods or sc.methods
+    parsed: list[Method] = []
+    for s in specs:
+        m = parse_method(s)
+        if not m.is_reference and m not in parsed:
+            parsed.append(m)
+
+    say("reference: float32 search")
+    ref_rank = eng.rank(p)
+    vectors = eng.passage_vectors(p.chunker, p.embedder)["vectors"]  # type: ignore[arg-type]
+    n_vec, dim = int(vectors.shape[0]), int(vectors.shape[1])
+    qids = eng.qids
+    k = p.retriever.top_k
+    idx = bootstrap_indices(len(qids), gate.n_boot, gate.seed)
+    margin = 1.0 - sc.min_agreement
+
+    labelled = eng.dataset.has_labels
+    metric = gate.metric if labelled else None
+    ref_scores = score_queries(gate.metric, ref_rank, eng.dataset.qrels, qids) if labelled else None
+
+    results: list[MethodResult] = []
+    for m in parsed:
+        say(f"compress + search: {m.spec}")
+        new_rank = compressed_rankings(eng, p, m)
+        agr = agreement_at_k(ref_rank, new_rank, qids, k)
+        d = agr - 1.0
+        ci = paired_bootstrap(d, confidence=gate.confidence, indices=idx)
+        a_mde = mde(d, gate.confidence, gate.power)
+        r = MethodResult(
+            method=m,
+            memory_bytes=round(n_vec * m.bytes_per_vector(dim)),
+            disk_bytes=round(n_vec * m.disk_bytes_per_vector(dim)),
+            agreement=agr,
+            agreement_ci=Interval(ci.mean + 1.0, ci.lo + 1.0, ci.hi + 1.0),
+            agreement_mde=a_mde,
+            agreement_verdict=decide(ci.lo, ci.hi, a_mde, margin),
+            top1_kept=float(
+                np.mean([ref_rank[q][:1] == new_rank[q][:1] for q in qids]) if qids else 1.0
+            ),
+            n_changed=int(sum(set(ref_rank[q]) != set(new_rank[q]) for q in qids)),
+        )
+        if labelled:
+            assert ref_scores is not None
+            s = score_queries(gate.metric, new_rank, eng.dataset.qrels, qids)
+            dq = s - ref_scores
+            r.scores = s
+            r.diff = paired_bootstrap(dq, confidence=gate.confidence, indices=idx)
+            r.mde = mde(dq, gate.confidence, gate.power)
+            r.quality_verdict = decide(r.diff.lo, r.diff.hi, r.mde, gate.margin)
+        results.append(r)
+
+    results.sort(key=lambda r: (r.memory_bytes, -float(r.agreement.mean())))
+    safe = [r for r in results if r.verdict == "PASS"]
+    return ShrinkResult(
+        config=cfg,
+        pipeline=p,
+        qids=qids,
+        n_vectors=n_vec,
+        dim=dim,
+        top_k=k,
+        metric=metric,
+        reference_scores=ref_scores,
+        reference_bytes=round(n_vec * Method().bytes_per_vector(dim)),
+        methods=results,
+        chosen=safe[0] if safe else None,
+        data_fingerprint=eng.data_fp,
+        cache_stats=eng.cache.stats(),
+    )

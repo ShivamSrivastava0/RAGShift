@@ -134,6 +134,42 @@ class RecommendConfig(_Model):
     candidates: list[PipelineConfig] = Field(default_factory=list)
 
 
+DEFAULT_SHRINK_METHODS = ["float16", "int8", "binary+rescore", "binary"]
+
+
+class ShrinkConfig(_Model):
+    """`ragshift shrink`: compress the baseline's vectors and check what it costs."""
+
+    methods: list[str] = Field(default_factory=lambda: list(DEFAULT_SHRINK_METHODS))
+    # Label-free gate: mean share of the float32 top-k that the compressed index keeps.
+    min_agreement: float = Field(0.9, gt=0, le=1)
+    # binary+rescore re-scores this many chunks per returned result (shortlist = k x this).
+    rescore_multiplier: int = Field(4, ge=1, le=100)
+    # Optional: monthly price of one GB of vector storage/RAM, for a $ saving line.
+    price_per_gb_month: float | None = Field(None, ge=0)
+    # Optional: also show index sizes at this many vectors (the formula is linear).
+    project_vectors: int | None = Field(None, ge=1)
+
+    @field_validator("methods")
+    @classmethod
+    def _methods(cls, v: list[str]) -> list[str]:
+        from ragshift.shrink.methods import SpecError, parse_method
+
+        if not v:
+            raise ValueError("shrink.methods needs at least one method")
+        out: list[str] = []
+        for spec in v:
+            try:
+                m = parse_method(spec)
+            except SpecError as err:
+                raise ValueError(str(err)) from None
+            if m.spec not in out and not m.is_reference:
+                out.append(m.spec)
+        if not out:
+            raise ValueError("shrink.methods lists only float32, the reference itself")
+        return out
+
+
 class RagShiftConfig(_Model):
     dataset: DatasetConfig = Field(default_factory=DatasetConfig)
     baseline: PipelineConfig
@@ -141,6 +177,7 @@ class RagShiftConfig(_Model):
     gate: GateConfig = Field(default_factory=GateConfig)
     costs: CostsConfig = Field(default_factory=CostsConfig)
     recommend: RecommendConfig = Field(default_factory=RecommendConfig)
+    shrink: ShrinkConfig = Field(default_factory=ShrinkConfig)
     cache_dir: str = ".ragshift"
 
     @model_validator(mode="before")
@@ -151,6 +188,7 @@ class RagShiftConfig(_Model):
             return data
         data = dict(data)
         base = data["baseline"]
+        # no candidate (a shrink-only config) means "same as the baseline"
         data["candidate"] = merge_pipeline(base, data.get("candidate") or {})
         rec = data.get("recommend")
         if isinstance(rec, dict) and isinstance(rec.get("candidates"), list):

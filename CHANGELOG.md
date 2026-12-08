@@ -11,6 +11,11 @@ All notable changes are listed here. The format follows
   int8 re-scoring, and Matryoshka dimension truncation, combinable as specs such as
   `dims:256+int8`. Asymmetric search (float32 queries against stored codes).
 - `CompressedDenseRetriever`: a drop-in dense retriever over compressed vectors.
+- `ragshift.shrink()`: compresses the baseline's index with each method and gives a
+  label-free agreement verdict (share of the float32 top-k kept, paired bootstrap,
+  non-inferiority) plus the labelled verdict when qrels exist; recommends the smallest
+  index that passes, with $/month savings and size projections. Configured under
+  `shrink:` in `ragshift.yaml`; a shrink-only config needs no `candidate`.
 
 ### Changed
 - Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,
