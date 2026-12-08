@@ -1,4 +1,4 @@
-"""Command line: ragshift init | preview | run | recommend | shrink | bench | doctor.
+"""Command line: ragshift init | preview | run | recommend | shrink | verify | bench | doctor.
 
 Exit codes: 0 success or a passing gate; 1 the gate failed (verdict in gate.fail_on, or
 no compression passed); 2 invalid config or missing dependency; 130 interrupted.
@@ -232,6 +232,8 @@ def shrink(
     methods: str | None = typer.Option(
         None, "--methods", "-m", help="Comma-separated, e.g. int8,binary+rescore,dims:256+int8"
     ),
+    out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
+    json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
 ) -> None:
     """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
     from ragshift.api import shrink as do_shrink
@@ -242,11 +244,39 @@ def shrink(
     if specs is not None:
         cfg = _load_override(cfg, specs)
     c = state.console
-    banner(c, "shrink")
-    with LiveReporter(c, enabled=not state.quiet) as rep:
-        result = _guarded(lambda: do_shrink(cfg, reporter=rep))
-    render_shrink(c, result)
+    if not json_out:
+        banner(c, "shrink")
+    with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
+        result = _guarded(lambda: do_shrink(cfg, out_dir=out, reporter=rep))
+    if json_out:
+        _print_json(result.out_dir / "proof.json" if result.out_dir else None)
+    else:
+        render_shrink(c, result)
+        c.print(f"[muted]Report and proof:[/muted] {result.out_dir}")
     raise typer.Exit(0 if result.chosen is not None else 1)
+
+
+@app.command()
+def verify(proof: Path = typer.Argument(..., help="A proof.json from run or shrink.")) -> None:
+    """Check that a proof.json was not edited after it was written."""
+    from ragshift.proofcheck import verify_proof
+
+    try:
+        check = verify_proof(proof)
+    except (OSError, ValueError) as err:
+        raise _fail(f"cannot read {proof}: {err}", 2) from None
+    c = state.console
+    if check.ok:
+        c.print(
+            f"[good]intact[/good]  {check.kind} proof, {check.verdict}  "
+            f"[muted]{check.actual[:16]}[/muted]"
+        )
+        return
+    c.print(
+        f"[bad]modified[/bad]  stored hash {(check.claimed or 'missing')[:16]} "
+        f"!= recomputed {check.actual[:16]}"
+    )
+    raise typer.Exit(1)
 
 
 def _load_override(cfg: RagShiftConfig, specs: list[str]) -> RagShiftConfig:

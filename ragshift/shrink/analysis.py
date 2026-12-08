@@ -17,9 +17,12 @@ The recommendation is the smallest index whose deciding verdict is PASS.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 
+from ragshift import __version__
 from ragshift.config import ConfigError, PipelineConfig, RagShiftConfig
 from ragshift.engine import Engine
 from ragshift.metrics import score_queries
@@ -73,7 +76,12 @@ class ShrinkResult:
     methods: list[MethodResult]
     chosen: MethodResult | None
     data_fingerprint: str
+    dataset_name: str = ""
+    n_documents: int = 0
     cache_stats: dict = field(default_factory=dict)
+    created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
+    version: str = __version__
+    out_dir: Path | None = None
 
     @property
     def has_labels(self) -> bool:
@@ -226,5 +234,7 @@ def run_shrink(
         methods=results,
         chosen=safe[0] if safe else None,
         data_fingerprint=eng.data_fp,
+        dataset_name=eng.dataset.name,
+        n_documents=len(eng.dataset.corpus),
         cache_stats=eng.cache.stats(),
     )
