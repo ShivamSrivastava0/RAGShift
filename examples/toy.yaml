@@ -1,0 +1,12 @@
+# Offline demo: built-in toy corpus and a hashing embedder (no downloads).
+dataset: {kind: toy}
+baseline:
+  chunker:   {strategy: sentence, size: 64, overlap: 8}
+  embedder:  {model: "hash:512"}
+  retriever: {kind: hybrid, top_k: 10}
+candidate:
+  chunker:   {strategy: fixed, size: 12, overlap: 0}
+  embedder:  {model: "hash:64"}
+  retriever: {top_k: 3}
+gate: {metric: ndcg@10, margin: 0.02, n_boot: 2000}
+recommend: {split_seed: 7, held_out: 0.5}

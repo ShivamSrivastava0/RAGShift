@@ -1,0 +1,14 @@
+# ragshift.yaml: compare the pipeline you run today (baseline) with a change (candidate).
+# The candidate only lists what changes; everything else comes from the baseline.
+dataset: {kind: beir, name: scifact}      # or {kind: jsonl, path: ./my_data} or {kind: toy}
+baseline:
+  chunker:   {strategy: sentence, size: 256, overlap: 32}
+  embedder:  {model: sentence-transformers/all-mpnet-base-v2}
+  retriever: {kind: faiss, top_k: 10}
+candidate:
+  chunker:   {strategy: sentence, size: 512, overlap: 64}
+  embedder:  {model: BAAI/bge-small-en-v1.5, query_prefix: auto}
+  retriever: {top_k: 5}
+gate: {metric: ndcg@10, margin: 0.02, confidence: 0.95}
+costs: {prices_per_million_tokens: {}}    # empty = local models, cost 0
+recommend: {split_seed: 7, held_out: 0.5}
