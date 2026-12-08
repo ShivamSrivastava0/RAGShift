@@ -26,6 +26,15 @@ All notable changes are listed here. The format follows
   `proof.json` (per-question agreement and scores, intervals, settings, savings).
 - `ragshift verify proof.json`: recomputes `proof_hash` to show whether a proof was
   edited after it was written (a checksum, not a signature).
+- ShrinkBench (`ragshift bench --suite shrink`): runs the label-free and the labelled
+  shrink verdicts side by side on BEIR datasets and counts how often they make the same
+  ship / don't-ship call, including truncation of a non-Matryoshka model (should fail).
+
+### Fixed
+- MigrationBench: two planted faults did no measurable damage on SciFact (first run),
+  so they did not test detection. The forgotten-prefix fault now uses `e5-small-v2`
+  (trained with `query: ` prefixes) and the chunker fault is a size-unit mistake
+  (16-word chunks). Earlier results stay published as measured.
 
 ### Changed
 - Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,
