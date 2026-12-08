@@ -4,6 +4,16 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,
+  and cache keys are validated so they can never name a path outside the cache.
+- Embeddings are stored per model by the hash of the exact text embedded, so a chunk
+  that two chunkers produce identically is embedded once. Query vectors are cached too.
+- Local models are no longer loaded just to count tokens; tokenizer and Hugging Face
+  symlink warnings are silenced.
+
 ## [0.1.0]
 
 ### Added

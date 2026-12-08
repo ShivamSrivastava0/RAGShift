@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from ragshift import costs
-from ragshift.cache import Cache
+from ragshift.cache import JSON, Cache
 from ragshift.config import ChunkerConfig, EmbedderConfig, PipelineConfig, RagShiftConfig
 from ragshift.data import Dataset, load_dataset
 from ragshift.hashing import stable_hash
@@ -72,18 +72,33 @@ class Engine:
     def embed_key(self, ch: ChunkerConfig, em: EmbedderConfig) -> str:
         return stable_hash({"chunks": self.chunk_key(ch), "embedder": passage_identity(em)})
 
+    def encode(self, em: EmbedderConfig, texts: list[str]) -> np.ndarray:
+        """Embed texts (prefixes already applied) through the model's text-addressed store:
+        a text this model has embedded before, in any run or setup, is not embedded again."""
+        store = self.cache.vectors(stable_hash(passage_identity(em)))
+        return store.encode(texts, lambda t: load_embedder(em).encode(t, em.batch_size))
+
     def passage_vectors(self, ch: ChunkerConfig, em: EmbedderConfig) -> dict:
         def compute() -> dict:
             cs = self.chunks(ch)
-            model = load_embedder(em)
             _, passage_prefix = resolve_prefixes(em)
             texts = [passage_prefix + t for t in cs.texts]
-            return {
-                "vectors": model.encode(texts, batch_size=em.batch_size),
-                "tokens": int(sum(model.count_tokens(texts))),
-            }
+            return {"vectors": self.encode(em, texts), "tokens": self._count_tokens(em, texts)}
 
         return self.cache.get("embeddings", self.embed_key(ch, em), compute)
+
+    def _count_tokens(self, em: EmbedderConfig, texts: list[str]) -> int:
+        """Tokens for API cost. Only needed when the model has a price, so a local model
+        is never loaded just to count."""
+        if costs.price_per_million(em.model, self.config.costs) <= 0:
+            return int(sum(len(t.split()) for t in texts))
+        return int(sum(load_embedder(em).count_tokens(texts)))
+
+    def query_vectors(self, p: PipelineConfig) -> np.ndarray | None:
+        if p.retriever.kind == "bm25" or p.embedder is None:
+            return None
+        qp = self.query_prefix(p)
+        return self.encode(p.embedder, [qp + t for t in self.query_texts])
 
     def _dense(self, p: PipelineConfig) -> DenseRetriever:
         em = p.embedder
@@ -95,9 +110,7 @@ class Engine:
                 self.chunks(p.chunker), vecs, lambda: load_embedder(em), em.batch_size
             )
 
-        return self.cache.get(
-            "index", "dense-" + self.embed_key(p.chunker, em), build, persist=False
-        )
+        return self.cache.get("index", "dense-" + self.embed_key(p.chunker, em), build)
 
     def _bm25(self, p: PipelineConfig) -> BM25Retriever:
         r = p.retriever
@@ -106,7 +119,6 @@ class Engine:
             "index",
             "bm25-" + key,
             lambda: BM25Retriever(self.chunks(p.chunker), r.bm25_k1, r.bm25_b),
-            persist=False,
         )
 
     def retriever(self, p: PipelineConfig) -> Retriever:
@@ -145,11 +157,12 @@ class Engine:
 
         def compute() -> dict[str, list[str]]:
             ret = self.retriever(p)
-            idx = ret.rank(self.query_texts, depth, self.query_prefix(p))
+            qv = self.query_vectors(p)
+            idx = ret.rank(self.query_texts, depth, self.query_prefix(p), qv)
             doc_ids = ret.chunks.doc_ids
             return {q: [doc_ids[i] for i in row] for q, row in zip(self.qids, idx, strict=True)}
 
-        full = self.cache.get("results", self.results_key(p), compute)
+        full = self.cache.get("results", self.results_key(p), compute, JSON)
         k = p.retriever.top_k
         return {q: docs[:k] for q, docs in full.items()}
 

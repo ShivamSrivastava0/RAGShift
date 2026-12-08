@@ -79,10 +79,11 @@ def test_full_run_writes_proof_and_blames(tmp_path):
     assert (tmp_path / "out" / "report.md").read_text().startswith("## RAGShift")
     assert res.recommendation is not None and res.recommendation.chosen is not None
 
-    # rerun hits the disk cache: nothing is embedded again
+    # rerun hits the disk cache: nothing is embedded or searched again
     cache2 = Cache(tmp_path / "c")
     res2 = run(make(cand), cache=cache2, write=False)
-    assert cache2.builds["embeddings"] == 0
+    assert cache2.builds["vectors"] == 0
+    assert cache2.builds["results"] == 0
     assert res2.diff.mean == pytest.approx(res.diff.mean)
 
 

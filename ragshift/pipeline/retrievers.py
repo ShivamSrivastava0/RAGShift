@@ -46,17 +46,28 @@ def top_docs(scores: np.ndarray, depth: int, tiebreak: np.ndarray) -> np.ndarray
 class Retriever:
     chunks: ChunkSet
 
-    def doc_scores(self, texts: list[str], query_prefix: str = "") -> np.ndarray:
+    def doc_scores(
+        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Document scores, shape (queries, documents). Dense retrievers use
+        `query_vectors` when given instead of embedding `texts` again."""
         raise NotImplementedError
 
-    def rank(self, texts: list[str], depth: int, query_prefix: str = "") -> np.ndarray:
+    def rank(
+        self,
+        texts: list[str],
+        depth: int,
+        query_prefix: str = "",
+        query_vectors: np.ndarray | None = None,
+    ) -> np.ndarray:
         tiebreak = getattr(self, "_tiebreak", None)
         if tiebreak is None:
             tiebreak = self._tiebreak = doc_id_order(self.chunks.doc_ids)
-        out = [
-            top_docs(self.doc_scores(texts[i : i + _BATCH], query_prefix), depth, tiebreak)
-            for i in range(0, len(texts), _BATCH)
-        ]
+        out = []
+        for i in range(0, len(texts), _BATCH):
+            qv = None if query_vectors is None else query_vectors[i : i + _BATCH]
+            scores = self.doc_scores(texts[i : i + _BATCH], query_prefix, qv)
+            out.append(top_docs(scores, depth, tiebreak))
         return np.concatenate(out) if out else np.zeros((0, 0), dtype=np.int64)
 
     def memory_bytes(self) -> int:
@@ -81,8 +92,10 @@ class DenseRetriever(Retriever):
         model = self._embedder_factory()
         return model.encode([query_prefix + t for t in texts], batch_size=self.batch_size)
 
-    def doc_scores(self, texts: list[str], query_prefix: str = "") -> np.ndarray:
-        q = self.encode_queries(texts, query_prefix)
+    def doc_scores(
+        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
+    ) -> np.ndarray:
+        q = query_vectors if query_vectors is not None else self.encode_queries(texts, query_prefix)
         chunk_scores = q @ self.vectors.T
         return np.maximum.reduceat(chunk_scores, self.chunks.starts, axis=1)
 
@@ -122,7 +135,9 @@ class BM25Retriever(Retriever):
             self._postings[term] = (ids_a, weights.astype(np.float32))
             self.n_postings += len(ids)
 
-    def doc_scores(self, texts: list[str], query_prefix: str = "") -> np.ndarray:
+    def doc_scores(
+        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
+    ) -> np.ndarray:
         scores = np.zeros((len(texts), len(self.chunks)), dtype=np.float32)
         for row, text in enumerate(texts):
             for term in tokenize(text):
@@ -152,8 +167,10 @@ class HybridRetriever(Retriever):
         self.dense, self.sparse, self.alpha = dense, sparse, alpha
         self.chunks = dense.chunks
 
-    def doc_scores(self, texts: list[str], query_prefix: str = "") -> np.ndarray:
-        d = _minmax(self.dense.doc_scores(texts, query_prefix))
+    def doc_scores(
+        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
+    ) -> np.ndarray:
+        d = _minmax(self.dense.doc_scores(texts, query_prefix, query_vectors))
         s = _minmax(self.sparse.doc_scores(texts))
         return self.alpha * d + (1 - self.alpha) * s
 
