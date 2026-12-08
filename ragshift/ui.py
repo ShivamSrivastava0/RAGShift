@@ -384,6 +384,8 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
             ("" if r.has_labels else "   no labels: agreement decides", "warn"),
         )
     )
+    if r.queries_note:
+        console.print(Text(r.queries_note, style="warn"))
     wide = console.width >= 100
     t = Table(
         box=box.SIMPLE_HEAD, header_style="muted", pad_edge=False, show_edge=False, padding=(0, 1)

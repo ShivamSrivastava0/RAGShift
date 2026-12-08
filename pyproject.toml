@@ -1,6 +1,6 @@
 [project]
 name = "ragshift"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cut RAG costs without breaking what works: shrink embedding indexes up to 32x with a label-free safety check, prove retrieval changes safe, and blame the component behind a drop."
 readme = "README.md"
 requires-python = ">=3.11"

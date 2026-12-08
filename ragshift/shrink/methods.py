@@ -182,14 +182,25 @@ class CompressedIndex:
             out[:, s : s + _BLOCK] = 2.0 * (q @ b.T.astype(np.float32)) - qsum
         return out
 
+    def _blocked_scores(self, q: np.ndarray) -> np.ndarray:
+        # float16 and int8 are widened to float32 one block at a time, never all at once
+        out = np.empty((q.shape[0], self.n), dtype=np.float32)
+        for s in range(0, self.n, _BLOCK):
+            rows = slice(s, s + _BLOCK)
+            if self._float is not None:
+                out[:, rows] = q @ self._float[rows].astype(np.float32).T
+            else:
+                assert self._int8 is not None
+                out[:, rows] = self._int8.scores(q, rows)
+        return out
+
     def chunk_scores(self, queries: np.ndarray) -> np.ndarray:
         """Approximate inner products, shape (queries, chunks)."""
         q = truncate(queries, self.method.dims)
-        if self._float is not None:
-            return q @ self._float.T.astype(np.float32, copy=False)
+        if self._float is not None and self._float.dtype == np.float32:
+            return q @ self._float.T
         if self._bits is None:
-            assert self._int8 is not None
-            return self._int8.scores(q).astype(np.float32, copy=False)
+            return self._blocked_scores(q)
         coarse = self._binary_scores(q)
         if not self.method.rescore:
             return coarse

@@ -4,6 +4,29 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- Bring your own vectors: `ragshift shrink --vectors docs.npy [--queries queries.npy]`
+  and `ragshift.shrink_vectors(doc_vectors, query_vectors)` run the label-free shrink
+  check on embeddings exported from any model or vector database. No model download,
+  dataset or labels. `.npy`/`.npz` only, loaded with `allow_pickle=False`; NaN, shape
+  and dimension mismatches are clear errors. Without query vectors, sampled documents
+  stand in for questions (excluding themselves) and the report says so.
+- GitHub Action (`action.yml`): runs `run` or `shrink`, writes the report to the job
+  summary, exposes `verdict`, `exit-code` and `report` outputs, and fails the job on the
+  gate. Inputs reach the shell only through environment variables.
+- Proofs record `source` (`pipeline` or `vectors`); vector proofs store only the gate and
+  shrink settings that were used.
+
+### Changed
+- `shrink.rescore_multiplier` default 4 → 10 (binary shortlist of k x 10). On SciFact and
+  NFCorpus this raises binary+rescore's kept top-10 from 0.876 / 0.820 to 0.957 / 0.920
+  with nDCG@10 unchanged, so the label-free check now reaches the labelled call in 12/12
+  ShrinkBench cases (was 10/12), still with no false ships.
+- float16 and int8 indexes are widened to float32 one block at a time, bounding memory on
+  large corpora.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

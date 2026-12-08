@@ -2,6 +2,9 @@
 
 **Shrink your vector index up to 32x, and prove retrieval still works, on your own queries, with or without labels.**
 
+Works on a config and a dataset, or directly on vectors exported from any embedding model
+and any vector database: `ragshift shrink --vectors docs.npy --queries queries.npy`.
+
 Embedding indexes are stored as float32: a 384-dimension vector costs 1,536 bytes, and
 memory is usually what a vector database bills for. int8 codes are 4x smaller and binary
 codes 32x, but whether *your* retrieval survives the compression depends on your model
@@ -14,19 +17,19 @@ top-k) before it ships, and tells you which component caused a drop.
 
 ```text
 $ ragshift shrink examples/shrink.yaml     # bge-small-en-v1.5 on BEIR SciFact
-◆ RAGShift 0.2.0  ·  shrink
+◆ RAGShift 0.3.0  ·  shrink
 Index  6,642 vectors × 384 dims, float32 9.7 MB   300 questions, top 10
 method                index   kept@10     ndcg@10 change (CI)    verdict
 ─────────────────────────────────────────────────────────────────────────
   float32            9.7 MB      1.00                       -   reference
-★ binary+rescore   311.3 KB      0.88   -0.003 [-0.01, +0.00]      PASS
+★ binary+rescore   311.3 KB      0.96   -0.000 [-0.00, +0.00]      PASS
   binary           311.3 KB      0.59   -0.046 [-0.07, -0.02]     BLOCK
   int8               2.4 MB      0.99   -0.000 [-0.00, +0.00]      PASS
   float16            4.9 MB      1.00   +0.001 [+0.00, +0.00]      PASS
   dims:256           6.5 MB      0.74   -0.022 [-0.04, -0.01]      WARN
 ┌─ Recommendation ────────────────────────────────────────────────────────────────────────────────┐
 │ Ship binary+rescore: 32x smaller  (9.7 MB → 311.3 KB)                                           │
-│ kept 88% of the float32 top-10  ·  ndcg@10 -0.003 [-0.011, +0.003]                              │
+│ kept 96% of the float32 top-10  ·  ndcg@10 -0.000 [-0.004, +0.003]                              │
 │ int8 codes for re-scoring live on disk (2.7 MB total stored); memory holds only the bits.       │
 │ At 100,000,000 vectors: 143.1 GB → 4.5 GB, saves $34.65/month at $0.25/GB-month                 │
 └─────────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -46,6 +49,7 @@ Python 3.11+. `ragshift doctor` checks the environment.
 ```bash
 ragshift init --toy                 # offline demo config (toy corpus, hashing embedder)
 ragshift shrink ragshift.yaml       # compress the index, verdict per method
+ragshift shrink --vectors docs.npy --queries queries.npy   # or check vectors you already have
 ragshift run ragshift.yaml          # is the candidate pipeline safe? who caused the drop?
 ```
 
@@ -73,7 +77,7 @@ shrink:
 | `float16` | 2 bytes / dim | float32 query x half-precision vectors |
 | `int8` | 1 byte / dim | per-dimension min/max scale; float32 query x codes |
 | `binary` | 1 bit / dim | float32 query x sign bits |
-| `binary+rescore` | 1 bit / dim in memory, int8 on disk | binary shortlist of k x 4 chunks, re-scored with int8 |
+| `binary+rescore` | 1 bit / dim in memory, int8 on disk | binary shortlist of k x 10 chunks, re-scored with int8 |
 | `dims:N` | first N dims, re-normalised | Matryoshka truncation; only for models trained for it |
 
 Methods combine: `dims:256+int8`. Queries are never compressed (asymmetric search), which
@@ -85,6 +89,29 @@ must stay above `min_agreement`. With labels (qrels), the labelled metric (nDCG@
 default) gets the same non-inferiority gate as a migration, and that verdict decides.
 The recommendation is the smallest index that passes. Is agreement a good stand-in for
 labels? ShrinkBench below measures exactly that.
+
+### Bring your own vectors
+
+Already have embeddings in Qdrant, pgvector, Pinecone, Weaviate or anywhere else, from
+any model (OpenAI, Cohere, open-source)? Export them as a 2-D array and check them
+directly: no model download, no dataset, no labels.
+
+```python
+import numpy as np
+
+np.save("docs.npy", np.array(doc_vectors, dtype="float32"))  # (n_docs, dims), from your DB
+np.save("queries.npy", np.array(query_vectors, dtype="float32"))  # vectors of real logged queries
+```
+
+```bash
+ragshift shrink --vectors docs.npy --queries queries.npy           # add a ragshift.yaml for shrink/gate settings
+```
+
+Vectors are L2-normalised and compared by inner product (cosine). `.npy` and `.npz` are
+read with `allow_pickle=False`. Without `--queries`, 500 documents stand in for questions
+(never matching themselves); that checks the index but not your traffic, and the report
+says so. The same SciFact vectors exported this way give the same call as the pipeline
+mode: binary+rescore keeps 96% of the top 10, PASS.
 
 ## Migration check
 
@@ -127,6 +154,23 @@ fixed seed) for a CI `[L, U]`, and compute the minimum detectable effect
 
 ## Use in CI
 
+As a GitHub Action; the report lands in the job summary and the job fails on the gate:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: ShivamSrivastava0/RAGShift@v0.3.0
+  id: ragshift
+  with:
+    command: run              # or: shrink
+    config: ragshift.yaml     # shrink can take vectors: docs.npy (and queries: queries.npy) instead
+- run: echo "verdict ${{ steps.ragshift.outputs.verdict }}"
+  if: always()
+```
+
+Outputs: `verdict` (PASS / WARN / BLOCK / INCONCLUSIVE, or the chosen shrink method),
+`exit-code` and `report`. Inputs reach the shell only through environment variables.
+Or with plain commands:
+
 ```yaml
 - run: pip install "ragshift[models]"
 - run: ragshift --quiet run ragshift.yaml --out ragshift-out   # fails the job on BLOCK / INCONCLUSIVE
@@ -148,6 +192,11 @@ s = shrink(cfg)
 print(s.chosen.spec, s.reduction)  # e.g. "binary+rescore", 0.031
 r = run(cfg)
 print(r.verdict, r.attribution.main_cause.component)
+
+from ragshift import shrink_vectors  # vectors from any model or vector DB
+
+v = shrink_vectors(doc_vectors, query_vectors)
+print(v.chosen.spec if v.chosen else "keep float32")
 ```
 
 ## Measured results
@@ -156,37 +205,43 @@ All numbers below come from the commands shown, on a laptop CPU. Misses are publ
 
 ### ShrinkBench: does the label-free verdict make the right call?
 
-`ragshift bench --suite shrink --dataset scifact,nfcorpus` (9.6 min). `bge-small-en-v1.5`
-(384 dims), sentence chunks 256/32, top 10, nDCG@10 margin 0.02, min agreement 0.90.
-`dims:N` truncates a model that was *not* trained for it, a compression that should fail.
+`ragshift bench --suite shrink --dataset scifact,nfcorpus`. `bge-small-en-v1.5`
+(384 dims), sentence chunks 256/32, top 10, nDCG@10 margin 0.02, min agreement 0.90,
+re-scoring shortlist k x 10. `dims:N` truncates a model that was *not* trained for it, a
+compression that should fail.
 
 | dataset | method | index vs float32 | kept top-10 | label-free verdict | ndcg@10 change | CI | labelled verdict | same call |
 |---|---|---|---|---|---|---|---|---|
-| scifact | binary+rescore | 3.1% | 0.876 | BLOCK | -0.003 | [-0.011, +0.003] | PASS | **no** |
+| scifact | binary+rescore | 3.1% | 0.957 | PASS | -0.000 | [-0.004, +0.003] | PASS | yes |
 | scifact | binary | 3.1% | 0.595 | BLOCK | -0.046 | [-0.068, -0.024] | BLOCK | yes |
 | scifact | int8 | 25.0% | 0.995 | PASS | -0.000 | [-0.004, +0.003] | PASS | yes |
 | scifact | dims:128 | 33.3% | 0.521 | BLOCK | -0.080 | [-0.106, -0.056] | BLOCK | yes |
 | scifact | float16 | 50.0% | 0.998 | PASS | +0.001 | [+0.000, +0.003] | PASS | yes |
 | scifact | dims:256 | 66.7% | 0.742 | BLOCK | -0.022 | [-0.036, -0.008] | WARN | yes |
-| nfcorpus | binary+rescore | 3.1% | 0.820 | BLOCK | -0.001 | [-0.005, +0.003] | PASS | **no** |
+| nfcorpus | binary+rescore | 3.1% | 0.920 | PASS | +0.001 | [-0.001, +0.003] | PASS | yes |
 | nfcorpus | binary | 3.1% | 0.550 | BLOCK | -0.021 | [-0.031, -0.010] | WARN | yes |
 | nfcorpus | int8 | 25.0% | 0.993 | PASS | +0.001 | [-0.000, +0.002] | PASS | yes |
 | nfcorpus | dims:128 | 33.3% | 0.473 | BLOCK | -0.054 | [-0.068, -0.041] | BLOCK | yes |
 | nfcorpus | float16 | 50.0% | 0.999 | PASS | -0.000 | [-0.000, +0.000] | PASS | yes |
 | nfcorpus | dims:256 | 66.7% | 0.700 | BLOCK | -0.018 | [-0.025, -0.011] | WARN | yes |
 
-Label-free and labelled verdicts made the same ship / don't-ship call in 10/12 cases; label-free said ship where labels said don't in 0.
+Label-free and labelled verdicts made the same ship / don't-ship call in 12/12 cases; label-free said ship where labels said don't in 0.
 
 What this shows:
 
-- **Binary with re-scoring is the big win, and labels are what prove it.** On both
-  datasets it cuts the in-memory index 32x and nDCG@10 moves by -0.003 (SciFact) and
-  -0.001 (NFCorpus), both PASS. Plain binary at the same size loses up to 0.046.
-- **The label-free check is conservative, never permissive.** It never said ship where
-  labels said don't (0/12). Its two disagreements are binary+rescore, where 82-88% of
-  the top 10 is kept (below the 0.90 bar) yet the ranking quality is unchanged: the
-  swapped documents were not relevant ones. Without labels, RAGShift therefore
-  recommends int8 (4x, 99% of the top 10 kept) and leaves the 32x to a labelled check.
+- **32x smaller with no measurable loss, and no labels needed to see it.** binary+rescore
+  cuts the in-memory index 32x; nDCG@10 moves by -0.000 (SciFact) and +0.001 (NFCorpus),
+  and the label-free check reaches the same PASS. Plain binary at the same size loses up
+  to 0.046.
+- **The shortlist depth is what made the label-free check agree.** In 0.2.0 the binary
+  shortlist was k x 4 = 40 chunks: binary+rescore kept only 88% (SciFact) and 82%
+  (NFCorpus) of the top 10, so the label-free check said BLOCK while labels said PASS
+  (10/12 agreement). A k x 10 shortlist keeps 96% and 92%. Measured on both datasets,
+  shortlist k x 4 / x 10 / x 20: kept top-10 0.876 / 0.957 / 0.988 on SciFact and
+  0.820 / 0.920 / 0.964 on NFCorpus, with nDCG@10 unchanged throughout. Caveat: the new
+  default was chosen on these two datasets, so other data should confirm it.
+- **The label-free check stays conservative.** It never said ship where labels said
+  don't (0/12).
 - **Truncating a non-Matryoshka model is caught**: `dims:128` and `dims:256` never pass.
 
 ### MigrationBench: planted faults with known causes
@@ -238,7 +293,7 @@ top-k at 10 with the other two changes (held-out +0.045, CI [+0.006, +0.087], PA
   chunkers produce identically is embedded once, across setups and runs. No pickle.
 - **Statistics shared across the run.** One resampling plan feeds the verdict, every
   Shapley interval and the recommender, so intervals are comparable.
-- **Tests.** 82 tests run offline in seconds: the compression arithmetic (int8 error
+- **Tests.** 91 tests run offline in seconds: the compression arithmetic (int8 error
   within half a step, binary scores equal `q . sign(v)`), Shapley axioms against brute
   force, the no-op control, cache safety, and the download guards.
 

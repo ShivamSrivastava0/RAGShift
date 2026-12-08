@@ -199,4 +199,43 @@ def shrink(
     return result
 
 
-__all__ = ["RunResult", "preview", "run", "recommend", "shrink", "setup_name"]
+def shrink_vectors(
+    doc_vectors: np.ndarray,
+    query_vectors: np.ndarray | None = None,
+    config: RagShiftConfig | None = None,
+    *,
+    methods: list[str] | None = None,
+    top_k: int = 10,
+    name: str = "vectors",
+    write: bool = False,
+    out_dir: str | Path | None = None,
+    reporter: Reporter | None = None,
+):
+    """Shrink check on embedding arrays exported from any model or vector database.
+
+    Label-free: compares each compressed index's top-k with the float32 top-k. Pass
+    vectors of real logged queries when you have them. Writes report.md and proof.json
+    only when `write=True` (to `out_dir`, or under `config.cache_dir`).
+    """
+    from ragshift.shrink.vectors import default_config
+    from ragshift.shrink.vectors import shrink_vectors as _run
+
+    cfg = config or default_config()
+    result = _run(
+        doc_vectors,
+        query_vectors,
+        config=cfg,
+        methods=methods,
+        top_k=top_k,
+        name=name,
+        reporter=reporter,
+    )
+    if write or out_dir is not None:
+        from ragshift.shrink.report import write_outputs
+
+        root = Path(out_dir) if out_dir else Path(cfg.cache_dir) / "shrink" / result.created
+        result.out_dir = write_outputs(result, root)
+    return result
+
+
+__all__ = ["RunResult", "preview", "run", "recommend", "shrink", "shrink_vectors", "setup_name"]

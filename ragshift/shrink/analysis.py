@@ -65,7 +65,7 @@ class MethodResult:
 @dataclass
 class ShrinkResult:
     config: RagShiftConfig
-    pipeline: PipelineConfig
+    pipeline: PipelineConfig | None  # None when the vectors were supplied directly
     qids: list[str]
     n_vectors: int
     dim: int
@@ -78,6 +78,8 @@ class ShrinkResult:
     data_fingerprint: str
     dataset_name: str = ""
     n_documents: int = 0
+    source: str = "pipeline"  # "pipeline" (config + dataset) or "vectors" (supplied arrays)
+    queries_note: str | None = None  # how the questions were obtained, when not real queries
     cache_stats: dict = field(default_factory=dict)
     created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
     version: str = __version__
@@ -134,6 +136,59 @@ def agreement_at_k(
     return out
 
 
+def parse_methods(specs: list[str]) -> list[Method]:
+    """Parse and de-duplicate specs, dropping the float32 reference."""
+    parsed: list[Method] = []
+    for s in specs:
+        m = parse_method(s)
+        if not m.is_reference and m not in parsed:
+            parsed.append(m)
+    return parsed
+
+
+def evaluate_method(
+    m: Method,
+    ref_rank: dict[str, list[str]],
+    new_rank: dict[str, list[str]],
+    qids: list[str],
+    k: int,
+    n_vec: int,
+    dim: int,
+    cfg: RagShiftConfig,
+    idx: np.ndarray,
+) -> MethodResult:
+    """Label-free part of a method's result: agreement with the float32 top-k."""
+    gate = cfg.gate
+    agr = agreement_at_k(ref_rank, new_rank, qids, k)
+    d = agr - 1.0
+    ci = paired_bootstrap(d, confidence=gate.confidence, indices=idx)
+    a_mde = mde(d, gate.confidence, gate.power)
+    return MethodResult(
+        method=m,
+        memory_bytes=round(n_vec * m.bytes_per_vector(dim)),
+        disk_bytes=round(n_vec * m.disk_bytes_per_vector(dim)),
+        agreement=agr,
+        agreement_ci=Interval(ci.mean + 1.0, ci.lo + 1.0, ci.hi + 1.0),
+        agreement_mde=a_mde,
+        agreement_verdict=decide(ci.lo, ci.hi, a_mde, 1.0 - cfg.shrink.min_agreement),
+        top1_kept=float(
+            np.mean([ref_rank[q][:1] == new_rank[q][:1] for q in qids]) if qids else 1.0
+        ),
+        n_changed=int(sum(set(ref_rank[q]) != set(new_rank[q]) for q in qids)),
+    )
+
+
+def sort_methods(results: list[MethodResult]) -> list[MethodResult]:
+    """Smallest index first; ties go to the better agreement."""
+    return sorted(results, key=lambda r: (r.memory_bytes, -float(r.agreement.mean())))
+
+
+def pick(results: list[MethodResult]) -> MethodResult | None:
+    """The smallest index whose deciding verdict is PASS."""
+    safe = [r for r in sort_methods(results) if r.verdict == "PASS"]
+    return safe[0] if safe else None
+
+
 def _check_pipeline(p: PipelineConfig) -> None:
     if p.retriever.kind == "bm25" or p.embedder is None:
         raise ConfigError(
@@ -176,12 +231,7 @@ def run_shrink(
     _check_pipeline(p)
     say = eng.reporter.step
     sc, gate = cfg.shrink, cfg.gate
-    specs = methods or sc.methods
-    parsed: list[Method] = []
-    for s in specs:
-        m = parse_method(s)
-        if not m.is_reference and m not in parsed:
-            parsed.append(m)
+    parsed = parse_methods(methods or sc.methods)
 
     say("Reference search (float32)")
     ref_rank = eng.rank(p)
@@ -190,7 +240,6 @@ def run_shrink(
     qids = eng.qids
     k = p.retriever.top_k
     idx = bootstrap_indices(len(qids), gate.n_boot, gate.seed)
-    margin = 1.0 - sc.min_agreement
 
     labelled = eng.dataset.has_labels
     metric = gate.metric if labelled else None
@@ -200,23 +249,7 @@ def run_shrink(
     for i, m in enumerate(parsed, start=1):
         say(f"Method {i}/{len(parsed)}: {m.spec}")
         new_rank = compressed_rankings(eng, p, m)
-        agr = agreement_at_k(ref_rank, new_rank, qids, k)
-        d = agr - 1.0
-        ci = paired_bootstrap(d, confidence=gate.confidence, indices=idx)
-        a_mde = mde(d, gate.confidence, gate.power)
-        r = MethodResult(
-            method=m,
-            memory_bytes=round(n_vec * m.bytes_per_vector(dim)),
-            disk_bytes=round(n_vec * m.disk_bytes_per_vector(dim)),
-            agreement=agr,
-            agreement_ci=Interval(ci.mean + 1.0, ci.lo + 1.0, ci.hi + 1.0),
-            agreement_mde=a_mde,
-            agreement_verdict=decide(ci.lo, ci.hi, a_mde, margin),
-            top1_kept=float(
-                np.mean([ref_rank[q][:1] == new_rank[q][:1] for q in qids]) if qids else 1.0
-            ),
-            n_changed=int(sum(set(ref_rank[q]) != set(new_rank[q]) for q in qids)),
-        )
+        r = evaluate_method(m, ref_rank, new_rank, qids, k, n_vec, dim, cfg, idx)
         if labelled:
             assert ref_scores is not None
             s = score_queries(gate.metric, new_rank, eng.dataset.qrels, qids)
@@ -227,8 +260,6 @@ def run_shrink(
             r.quality_verdict = decide(r.diff.lo, r.diff.hi, r.mde, gate.margin)
         results.append(r)
 
-    results.sort(key=lambda r: (r.memory_bytes, -float(r.agreement.mean())))
-    safe = [r for r in results if r.verdict == "PASS"]
     return ShrinkResult(
         config=cfg,
         pipeline=p,
@@ -239,8 +270,8 @@ def run_shrink(
         metric=metric,
         reference_scores=ref_scores,
         reference_bytes=round(n_vec * Method().bytes_per_vector(dim)),
-        methods=results,
-        chosen=safe[0] if safe else None,
+        methods=sort_methods(results),
+        chosen=pick(results),
         data_fingerprint=eng.data_fp,
         dataset_name=eng.dataset.name,
         n_documents=len(eng.dataset.corpus),
