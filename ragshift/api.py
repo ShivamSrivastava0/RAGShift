@@ -1,0 +1,158 @@
+"""Python API: preview, run and recommend.
+
+from ragshift import load_config, run
+result = run(load_config("ragshift.yaml"))
+print(result.verdict, result.attribution.main_cause)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from ragshift import __version__
+from ragshift.attribution import Attribution, attribute
+from ragshift.cache import Cache
+from ragshift.config import ConfigError, RagShiftConfig
+from ragshift.data import Dataset
+from ragshift.engine import Engine, SetupResult
+from ragshift.metrics import score_queries
+from ragshift.preview import PreviewResult, compare_rankings
+from ragshift.recommend import Recommendation
+from ragshift.recommend import recommend as _recommend
+from ragshift.shadow import ShadowResult, run_shadow, setup_name
+from ragshift.stats import Interval, bootstrap_indices, mde, paired_bootstrap
+from ragshift.verdict import decide, exit_code
+
+
+@dataclass
+class RunResult:
+    config: RagShiftConfig
+    dataset: Dataset
+    preview: PreviewResult
+    shadow: ShadowResult
+    metric: str
+    qids: list[str]
+    scores: dict[str, np.ndarray]  # setup name -> per-question metric
+    diff: Interval
+    mde: float
+    verdict: str
+    attribution: Attribution
+    recommendation: Recommendation | None
+    cache_stats: dict
+    created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
+    version: str = __version__
+    out_dir: Path | None = None
+
+    @property
+    def baseline(self) -> SetupResult:
+        return self.shadow.baseline
+
+    @property
+    def candidate(self) -> SetupResult:
+        return self.shadow.candidate
+
+    @property
+    def exit_code(self) -> int:
+        return exit_code(self.verdict, self.config.gate.fail_on)
+
+
+def _engine(config: RagShiftConfig, dataset: Dataset | None, cache: Cache | None) -> Engine:
+    return Engine(config, dataset, cache)
+
+
+def preview(
+    config: RagShiftConfig, dataset: Dataset | None = None, cache: Cache | None = None
+) -> PreviewResult:
+    """Label-free: retrieval only, for the baseline and the candidate."""
+    eng = _engine(config, dataset, cache)
+    base = eng.rank(config.baseline)
+    cand = eng.rank(config.candidate)
+    return compare_rankings(base, cand, eng.dataset.queries)
+
+
+def run(
+    config: RagShiftConfig,
+    dataset: Dataset | None = None,
+    cache: Cache | None = None,
+    *,
+    do_recommend: bool | None = None,
+    write: bool = True,
+    out_dir: str | Path | None = None,
+) -> RunResult:
+    """Preview, shadow, prove, attribute, cost, recommend, and write the report and proof."""
+    eng = _engine(config, dataset, cache)
+    if not eng.dataset.has_labels:
+        raise ConfigError("`run` needs relevance labels (qrels); `preview` works without them")
+    gate = config.gate
+    shadow = run_shadow(eng)
+    qids = eng.qids
+    qrels = eng.dataset.qrels
+
+    scores = {
+        s.name: score_queries(gate.metric, s.rankings, qrels, qids) for s in shadow.setups.values()
+    }
+    base, cand = shadow.baseline, shadow.candidate
+    pv = compare_rankings(base.rankings, cand.rankings, eng.dataset.queries)
+
+    d = scores[cand.name] - scores[base.name]
+    idx = bootstrap_indices(len(qids), gate.n_boot, gate.seed)
+    diff = paired_bootstrap(d, confidence=gate.confidence, indices=idx)
+    m = mde(d, gate.confidence, gate.power)
+    verdict = decide(diff.lo, diff.hi, m, gate.margin)
+
+    per_mask = {mask: scores[s.name] for mask, s in shadow.setups.items()}
+    attribution = attribute(shadow.components, per_mask, idx, gate.confidence)
+
+    rec = None
+    want_rec = config.recommend.enabled if do_recommend is None else do_recommend
+    if want_rec:
+        options: list[SetupResult] = []
+        if config.recommend.include_mixed:
+            options.extend(s for m_, s in shadow.setups.items() if m_ != 0)
+        else:
+            options.append(cand)
+        taken = set(scores)
+        for i, p in enumerate(config.recommend.candidates, start=1):
+            name = p.name or f"option {i}"
+            while name in taken:
+                name += "'"
+            taken.add(name)
+            s = eng.run_setup(p, name)
+            scores[name] = score_queries(gate.metric, s.rankings, qrels, qids)
+            options.append(s)
+        rec = _recommend(base, options, scores, gate, config.recommend)
+
+    result = RunResult(
+        config=config,
+        dataset=eng.dataset,
+        preview=pv,
+        shadow=shadow,
+        metric=gate.metric,
+        qids=qids,
+        scores=scores,
+        diff=diff,
+        mde=m,
+        verdict=verdict,
+        attribution=attribution,
+        recommendation=rec,
+        cache_stats=eng.cache.stats(),
+    )
+    if write:
+        from ragshift.report import write_outputs
+
+        root = Path(out_dir) if out_dir else Path(config.cache_dir) / "runs" / result.created
+        result.out_dir = write_outputs(result, root)
+    return result
+
+
+def recommend(
+    config: RagShiftConfig, dataset: Dataset | None = None, cache: Cache | None = None, **kw
+) -> Recommendation | None:
+    return run(config, dataset, cache, do_recommend=True, **kw).recommendation
+
+
+__all__ = ["RunResult", "preview", "run", "recommend", "setup_name"]
