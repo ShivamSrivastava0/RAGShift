@@ -36,14 +36,21 @@ def markdown(r: ShrinkResult) -> str:
         title = f"## RAGShift shrink: ✅ ship `{ch.spec}`, {_times(r, ch)} smaller index"
     else:
         title = "## RAGShift shrink: ⛔ no compression passed, keep float32"
+    where = (
+        r.dataset_name
+        if r.source == "vectors"
+        else f"{r.dataset_name}, {r.n_documents:,} documents"
+    )
     out = [
         title,
         "",
-        f"{r.n_vectors:,} vectors × {r.dim} dims ({r.dataset_name}, {r.n_documents:,} documents), "
+        f"{r.n_vectors:,} vectors × {r.dim} dims ({where}), "
         f"float32 index {human_bytes(r.reference_bytes)}; {len(r.qids)} questions, "
         f"top {r.top_k}.",
         "",
     ]
+    if r.queries_note:
+        out += [f"> ⚠️ {r.queries_note}", ""]
     head = f"| method | index | vs float32 | kept top-{r.top_k} | CI |"
     sep = "|---|---|---|---|---|"
     if r.has_labels:
@@ -131,6 +138,13 @@ def markdown(r: ShrinkResult) -> str:
     return "\n".join(out)
 
 
+def _config_dump(r: ShrinkResult) -> dict:
+    data = r.config.model_dump()
+    if r.source == "vectors":  # dataset and pipelines were not used; don't record them
+        return {key: data[key] for key in ("gate", "shrink")}
+    return data
+
+
 def proof(r: ShrinkResult) -> dict:
     sc, g = r.config.shrink, r.config.gate
 
@@ -175,9 +189,11 @@ def proof(r: ShrinkResult) -> dict:
         "kind": "shrink",
         "ragshift_version": r.version,
         "created": r.created,
-        "config": r.config.model_dump(),
+        "source": r.source,
+        "config": _config_dump(r),
         "config_hash": r.config.fingerprint(),
-        "pipeline_hash": r.pipeline.fingerprint(),
+        "pipeline_hash": r.pipeline.fingerprint() if r.pipeline is not None else None,
+        "queries_note": r.queries_note,
         "dataset": {
             "name": r.dataset_name,
             "fingerprint": r.data_fingerprint,

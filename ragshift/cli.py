@@ -147,18 +147,35 @@ def init(
 
 @app.command()
 def shrink(
-    config: Path = typer.Argument(..., help="Path to ragshift.yaml (uses the baseline)."),
+    config: Path | None = typer.Argument(
+        None, help="Path to ragshift.yaml (uses the baseline). Optional with --vectors."
+    ),
     methods: str | None = typer.Option(
         None, "--methods", "-m", help="Comma-separated, e.g. int8,binary+rescore,dims:256+int8"
     ),
+    vectors: Path | None = typer.Option(
+        None, "--vectors", help="Document vectors (.npy/.npz) exported from any model or DB."
+    ),
+    queries: Path | None = typer.Option(
+        None, "--queries", help="With --vectors: vectors of real logged queries (.npy/.npz)."
+    ),
+    top_k: int = typer.Option(10, "--top-k", "-k", min=1, help="With --vectors: results kept."),
     out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
     json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
 ) -> None:
     """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
     from ragshift.api import shrink as do_shrink
+    from ragshift.api import shrink_vectors as do_shrink_vectors
+    from ragshift.shrink.vectors import default_config
     from ragshift.ui import render_shrink
 
-    cfg = _load(config)
+    if vectors is None and config is None:
+        raise _fail(
+            "give a config (ragshift shrink ragshift.yaml) or vectors (--vectors docs.npy)", 2
+        )
+    if queries is not None and vectors is None:
+        raise _fail("--queries needs --vectors", 2)
+    cfg = _load(config) if config is not None else default_config()
     specs = [m.strip() for m in methods.split(",") if m.strip()] if methods else None
     if specs is not None:
         cfg = _load_override(cfg, specs)
@@ -166,7 +183,26 @@ def shrink(
     if not json_out:
         banner(c, "shrink")
     with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
-        result = _guarded(lambda: do_shrink(cfg, out_dir=out, reporter=rep))
+        if vectors is not None:
+            from ragshift.shrink.vectors import load_vectors
+
+            def work():
+                docs = load_vectors(vectors)
+                qv = load_vectors(queries) if queries is not None else None
+                return do_shrink_vectors(
+                    docs,
+                    qv,
+                    cfg,
+                    top_k=top_k,
+                    name=vectors.name,
+                    write=True,
+                    out_dir=out,
+                    reporter=rep,
+                )
+
+            result = _guarded(work)
+        else:
+            result = _guarded(lambda: do_shrink(cfg, out_dir=out, reporter=rep))
     if json_out:
         _print_json(result.out_dir / "proof.json" if result.out_dir else None)
     else:

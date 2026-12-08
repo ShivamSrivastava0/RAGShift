@@ -146,7 +146,8 @@ class ShrinkConfig(_Model):
     # Label-free gate: mean share of the float32 top-k that the compressed index keeps.
     min_agreement: float = Field(0.9, gt=0, le=1)
     # binary+rescore re-scores this many chunks per returned result (shortlist = k x this).
-    rescore_multiplier: int = Field(4, ge=1, le=100)
+    # Measured on SciFact/NFCorpus: 4 kept 82-88% of the top 10, 10 keeps 92-96%.
+    rescore_multiplier: int = Field(10, ge=1, le=100)
     # Optional: monthly price of one GB of vector storage/RAM, for a $ saving line.
     price_per_gb_month: float | None = Field(None, ge=0)
     # Optional: also show index sizes at this many vectors (the formula is linear).

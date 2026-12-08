@@ -44,6 +44,24 @@ jobs:
           uv run ragshift verify demo-run/proof.json
           uv run ragshift verify demo-shrink/proof.json
 
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Shrink the toy index through the action
+        id: shrink
+        uses: ./
+        with:
+          command: shrink
+          config: examples/toy.yaml
+          models: "false"
+      - name: The action reported a chosen method
+        env:
+          VERDICT: ${{ steps.shrink.outputs.verdict }}
+        run: test -n "$VERDICT" && test "$VERDICT" != none
+
   audit:
     runs-on: ubuntu-latest
     steps:

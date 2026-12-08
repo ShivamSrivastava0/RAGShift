@@ -1,0 +1,108 @@
+name: RAGShift
+description: >-
+  Check a RAG retrieval change or an index compression before it ships. Posts the report
+  to the job summary and fails the job when the gate fails.
+author: Shivam Srivastava
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  command:
+    description: "`run` (is this retrieval change safe?) or `shrink` (how small can the index be?)."
+    required: false
+    default: run
+  config:
+    description: Path to ragshift.yaml. For `shrink` with `vectors`, optional.
+    required: false
+    default: ragshift.yaml
+  vectors:
+    description: "`shrink` only: document vectors (.npy/.npz) to check instead of a config."
+    required: false
+    default: ""
+  queries:
+    description: "`shrink` with `vectors`: vectors of real logged queries (.npy/.npz)."
+    required: false
+    default: ""
+  models:
+    description: Install sentence-transformers for real embedding models (`true`/`false`).
+    required: false
+    default: "true"
+  python-version:
+    description: Python used to run RAGShift.
+    required: false
+    default: "3.12"
+  out:
+    description: Folder for report.md and proof.json.
+    required: false
+    default: ragshift-report
+
+outputs:
+  verdict:
+    description: "`run`: PASS, WARN, BLOCK or INCONCLUSIVE. `shrink`: the chosen method, or `none`."
+    value: ${{ steps.check.outputs.verdict }}
+  exit-code:
+    description: RAGShift's exit code (0 passed, 1 gate failed, 2 configuration error).
+    value: ${{ steps.check.outputs.exit-code }}
+  report:
+    description: Path to report.md.
+    value: ${{ steps.check.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install RAGShift
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        MODELS: ${{ inputs.models }}
+      run: |
+        if [ "$MODELS" = "true" ]; then spec="$ACTION_PATH[models]"; else spec="$ACTION_PATH"; fi
+        python -m pip install --disable-pip-version-check --quiet "$spec"
+
+    # Inputs reach the shell only through environment variables, never by ${{ }}
+    # substitution into the script, so a crafted input cannot inject commands.
+    - id: check
+      name: Run RAGShift
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        CONFIG: ${{ inputs.config }}
+        VECTORS: ${{ inputs.vectors }}
+        QUERIES: ${{ inputs.queries }}
+        OUT: ${{ inputs.out }}
+        PYTHONUTF8: "1"
+      run: |
+        case "$COMMAND" in
+          run) args=(run "$CONFIG") ;;
+          shrink)
+            if [ -n "$VECTORS" ]; then
+              args=(shrink --vectors "$VECTORS")
+              [ -n "$QUERIES" ] && args+=(--queries "$QUERIES")
+              [ -f "$CONFIG" ] && args+=("$CONFIG")
+            else
+              args=(shrink "$CONFIG")
+            fi ;;
+          *) echo "::error::command must be 'run' or 'shrink', got '$COMMAND'"; exit 2 ;;
+        esac
+        set +e
+        ragshift --no-color "${args[@]}" --out "$OUT"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "report=$OUT/report.md" >> "$GITHUB_OUTPUT"
+        if [ -f "$OUT/proof.json" ]; then
+          verdict=$(python - "$OUT/proof.json" <<'PY'
+        import json, sys
+        d = json.load(open(sys.argv[1], encoding="utf-8"))
+        print(d["verdict"]["verdict"] if d.get("kind") != "shrink" else (d["chosen"] or "none"))
+        PY
+        )
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit $code
