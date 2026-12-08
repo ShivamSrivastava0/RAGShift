@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import platform
 import sys
+import urllib.error
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,11 +17,13 @@ from typing import TypeVar
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from ragshift import __version__
 from ragshift.config import ConfigError, RagShiftConfig, load_config
+from ragshift.data import DatasetError
 from ragshift.ui import LiveReporter, banner, make_console
 
 T = TypeVar("T")
@@ -29,7 +32,10 @@ app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
     rich_markup_mode="rich",
-    help="[bold]RAGShift[/bold]: cut RAG costs without breaking what works.",
+    help=(
+        "[bold]RAGShift[/bold]: check a retrieval change before it ships. How small can the "
+        "index get, and did that new model or chunk size make search worse?"
+    ),
 )
 
 STARTER = """\
@@ -82,7 +88,8 @@ state = State(make_console())
 
 
 def _fail(message: str, code: int, hint: str | None = None) -> typer.Exit:
-    body = f"[bad]{message}[/bad]" + (f"\n[muted]{hint}[/muted]" if hint else "")
+    # messages carry text such as "ragshift[models]" that Rich would read as markup
+    body = f"[bad]{escape(message)}[/bad]" + (f"\n[muted]{escape(hint)}[/muted]" if hint else "")
     Console(stderr=True, highlight=False).print(
         Panel(body, border_style="red", title="error", title_align="left")
     )
@@ -102,6 +109,10 @@ def _guarded(work: Callable[[], T]) -> T:
         return work()
     except ConfigError as err:
         raise _fail(str(err), 2) from None
+    except (DatasetError, FileNotFoundError) as err:
+        raise _fail(str(err), 2, "Check the dataset files or dataset.name.") from None
+    except (urllib.error.URLError, TimeoutError) as err:
+        raise _fail(f"download failed: {err}", 2, "Check the network and retry.") from None
     except RuntimeError as err:
         if "sentence-transformers" in str(err):
             raise _fail(str(err), 2) from None
@@ -163,7 +174,7 @@ def shrink(
     out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
     json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
 ) -> None:
-    """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
+    """How small can the index get? Tries each compression and checks what it costs."""
     from ragshift.api import shrink as do_shrink
     from ragshift.api import shrink_vectors as do_shrink_vectors
     from ragshift.shrink.vectors import default_config
@@ -334,19 +345,24 @@ def _print_json(path: Path | None) -> None:
 
 @app.command()
 def bench(
-    suite: str = typer.Option("migration", help="migration (planted faults) or shrink."),
+    suite: str = typer.Option(
+        "migration", help="migration (planted faults), shrink (verdicts) or speed (FAISS timing)."
+    ),
     dataset: str = typer.Option(
         "scifact", help="BEIR dataset name(s), comma-separated for shrink; or 'toy'."
     ),
-    embedder: str = typer.Option("BAAI/bge-small-en-v1.5", help="Baseline embedding model."),
+    embedder: str = typer.Option(
+        "BAAI/bge-small-en-v1.5", help="Baseline embedding model(s), comma-separated for shrink."
+    ),
     weak_embedder: str = typer.Option(
         "sentence-transformers/paraphrase-MiniLM-L3-v2", help="Model for the weak-embedder fault."
     ),
     max_queries: int | None = typer.Option(None, help="Use only the first N questions."),
+    sizes: str = typer.Option("100000,1000000", help="speed: index sizes, comma-separated."),
     out: Path = typer.Option(Path("bench_results.md"), help="Markdown results file."),
 ) -> None:
-    """Benchmarks: [bold]migration[/bold] (planted faults, decoys, a no-op control) or
-    [bold]shrink[/bold] (label-free vs labelled compression verdicts)."""
+    """Benchmarks: [bold]migration[/bold] (planted faults), [bold]shrink[/bold] (label-free
+    vs labelled verdicts) or [bold]speed[/bold] (search time per method)."""
     c = state.console
     if suite == "migration":
         from ragshift.bench.migrationbench import bench_markdown, run_bench
@@ -362,22 +378,56 @@ def bench(
         from ragshift.bench.shrinkbench import run_shrinkbench, shrinkbench_markdown
 
         names = tuple(d.strip() for d in dataset.split(",") if d.strip())
+        models = tuple(m.strip() for m in embedder.split(",") if m.strip())
         banner(c, f"ShrinkBench on {', '.join(names)}")
         with LiveReporter(c, enabled=not state.quiet) as rep:
             srows = _guarded(
-                lambda: run_shrinkbench(names, embedder, max_queries=max_queries, reporter=rep)
+                lambda: run_shrinkbench(names, models, max_queries=max_queries, reporter=rep)
             )
-        md = shrinkbench_markdown(srows, embedder)
+        md = shrinkbench_markdown(srows, models)
+    elif suite == "speed":
+        from ragshift.bench.shrinkbench import run_speedbench, speedbench_markdown
+
+        try:
+            ns = tuple(int(x) for x in sizes.split(",") if x.strip())
+        except ValueError:
+            raise _fail(f"--sizes must be whole numbers, got {sizes!r}", 2) from None
+        banner(c, "Search speed")
+        with LiveReporter(c, enabled=not state.quiet) as rep:
+            try:
+                prow = run_speedbench(ns, reporter=rep)
+            except RuntimeError as err:
+                raise _fail(str(err), 2) from None
+        md = speedbench_markdown(prow)
     else:
-        raise _fail(f"unknown suite {suite!r}", 2, "Use --suite migration or --suite shrink.")
+        raise _fail(f"unknown suite {suite!r}", 2, "Use --suite migration, shrink or speed.")
     out.write_text(md, encoding="utf-8")
     c.print(md)
     c.print(f"[muted]Wrote {out}[/muted]")
 
 
+def _device_row() -> str:
+    """Which device embeds, and a fix when an NVIDIA GPU sits unused under CPU-only torch."""
+    import shutil
+
+    import torch
+
+    if torch.cuda.is_available():
+        return f"[good]GPU: {torch.cuda.get_device_name(0)}[/good]"
+    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        return "[good]GPU: Apple MPS[/good]"
+    if shutil.which("nvidia-smi") and "+cpu" in torch.__version__:
+        return (
+            "[warn]CPU only, but an NVIDIA GPU is present: this PyTorch build cannot use it. "
+            "Install a CUDA build (see pytorch.org/get-started) to embed many times faster."
+            "[/warn]"
+        )
+    return f"CPU ({torch.get_num_threads()} threads)"
+
+
 @app.command()
 def doctor() -> None:
-    """Check the environment: Python, optional model support, cache and TLS."""
+    """Check the environment: Python, models, GPU, FAISS, TLS and caches."""
     import ssl
 
     from ragshift.data import data_home
@@ -389,9 +439,10 @@ def doctor() -> None:
     t.add_column()
 
     def ok(flag: bool, yes: str, no: str) -> str:
-        return f"[good]{yes}[/good]" if flag else f"[warn]{no}[/warn]"
+        # escape: "ragshift[models]" would otherwise be read as a style tag and vanish
+        return f"[good]{escape(yes)}[/good]" if flag else f"[warn]{escape(no)}[/warn]"
 
-    t.add_row("python", f"{platform.python_version()} ({sys.executable})")
+    t.add_row("python", escape(f"{platform.python_version()} ({sys.executable})"))
     t.add_row("platform", platform.platform())
     has_st = importlib.util.find_spec("sentence_transformers") is not None
     t.add_row(
@@ -401,6 +452,13 @@ def doctor() -> None:
             "sentence-transformers installed",
             "not installed: pip install 'ragshift[models]'",
         ),
+    )
+    if has_st:
+        t.add_row("embedding device", _device_row())
+    has_faiss = importlib.util.find_spec("faiss") is not None
+    t.add_row(
+        "search speed",
+        ok(has_faiss, "FAISS installed", "not measured: pip install 'ragshift[speed]'"),
     )
     has_ts = importlib.util.find_spec("truststore") is not None
     t.add_row(

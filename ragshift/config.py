@@ -69,6 +69,9 @@ class EmbedderConfig(_Model):
     query_prefix: str | None = "auto"
     passage_prefix: str | None = "auto"
     max_seq_length: int | None = Field(None, ge=8)
+    # Hugging Face revision (commit hash, tag or branch) to pin the model's weights. Pin a
+    # commit hash for results that cannot change when the model is updated upstream.
+    revision: str | None = Field(None, pattern=r"^[A-Za-z0-9._/-]{1,100}$")
     # Runtime-only settings: they do not change results, so they are not part of cache keys.
     batch_size: int = Field(32, ge=1)
     device: str | None = None
@@ -146,8 +149,11 @@ class ShrinkConfig(_Model):
     # Label-free gate: mean share of the float32 top-k that the compressed index keeps.
     min_agreement: float = Field(0.9, gt=0, le=1)
     # binary+rescore re-scores this many chunks per returned result (shortlist = k x this).
-    # Measured on SciFact/NFCorpus: 4 kept 82-88% of the top 10, 10 keeps 92-96%.
-    rescore_multiplier: int = Field(10, ge=1, le=100)
+    # Hamming shortlists need depth: on SciFact/NFCorpus (bge-small), x10 kept 82-88% of
+    # the float32 top 10, x30 keeps 93-96%. Re-scoring 300 int8 codes costs ~0.1 ms.
+    rescore_multiplier: int = Field(30, ge=1, le=100)
+    # Time each method's search with FAISS when it is installed (pip install ragshift[speed]).
+    measure_speed: bool = True
     # Optional: monthly price of one GB of vector storage/RAM, for a $ saving line.
     price_per_gb_month: float | None = Field(None, ge=0)
     # Optional: also show index sizes at this many vectors (the formula is linear).

@@ -9,12 +9,30 @@ from typing import TYPE_CHECKING
 
 from ragshift.costs import human_bytes
 from ragshift.engine import SetupResult
+from ragshift.env import environment, models
 from ragshift.hashing import stable_hash
 from ragshift.verdict import EXPLAIN
 
 if TYPE_CHECKING:
     from ragshift.api import RunResult
     from ragshift.preview import PreviewResult
+
+
+NO_CLEAR_CAUSE = "No component's effect is distinguishable from noise: every interval includes 0."
+
+
+def limit_warnings(r: RunResult) -> list[str]:
+    """One line per setup whose chunks exceed its model's token limit."""
+    out = []
+    for s in (r.shadow.setups[m] for m in sorted(r.shadow.setups)):
+        if s.over_limit and s.token_limit and s.pipeline.embedder is not None:
+            out.append(
+                f"{s.name}: {s.over_limit:,} of {s.n_chunks:,} chunks "
+                f"({s.over_limit / s.n_chunks:.0%}) are longer than {s.pipeline.embedder.model}'s "
+                f"{s.token_limit}-token limit; the model reads only their first "
+                f"{s.token_limit} tokens."
+            )
+    return out
 
 
 def _pct(new: float, old: float) -> str:
@@ -66,8 +84,10 @@ def console_text(r: RunResult) -> str:
         lines += ["", f"Blame (Shapley, exact over {1 << n} setups)"]
         main = a.main_cause
         for s in sorted(a.shares, key=lambda s: s.value):
-            tag = "  <- main cause" if (main is s and abs(s.value) > 0) else ""
+            tag = "  <- main cause" if main is s else ""
             lines.append(f"  {s.component:<10} {s.value:+.3f}  CI [{s.lo:+.3f}, {s.hi:+.3f}]{tag}")
+        if main is None:
+            lines.append(f"  {NO_CLEAR_CAUSE}")
         for t in a.interactions:
             lines.append(
                 f"  interaction {t.a} x {t.b}  {t.value:+.3f}  CI [{t.lo:+.3f}, {t.hi:+.3f}]"
@@ -124,11 +144,18 @@ def markdown(r: RunResult) -> str:
         f"| index memory | {human_bytes(b.index_bytes)} | {human_bytes(c.index_bytes)} "
         f"| {_pct(c.index_bytes, b.index_bytes)} |",
         f"| p95 latency | {_ms(b.latency_p95_ms)} | {_ms(c.latency_p95_ms)} | |",
-        f"| corpus embedding cost | ${b.embed_cost_usd:.4f} | ${c.embed_cost_usd:.4f} | |",
+        (
+            f"| corpus embedding cost | ${b.embed_cost_usd:.4f} | ${c.embed_cost_usd:.4f} | |"
+            if b.embed_cost_usd or c.embed_cost_usd
+            else "| corpus embedding cost | not priced | not priced | |"
+        ),
         "",
         f"**{g.confidence:.0%} CI (paired bootstrap):** [{r.diff.lo:+.3f}, {r.diff.hi:+.3f}] · "
         f"**allowed drop:** {g.margin:.3f} · **MDE:** {r.mde:.3f} · "
         f"**questions:** {len(r.qids)} ({r.dataset.name})",
+        "",
+        f"_p95 latency: per-query time on this machine (embed the query + RAGShift's exact "
+        f"search), {r.config.costs.latency_queries} queries; compare setups, not databases._",
         "",
         f"**Preview:** {r.preview.n_changed} of {r.preview.n_queries} questions get a different "
         f"top {c.pipeline.retriever.top_k} (mean overlap {r.preview.mean_jaccard:.2f}).",
@@ -148,6 +175,11 @@ def markdown(r: RunResult) -> str:
             out.append(
                 f"| _interaction {t.a} × {t.b}_ | {t.value:+.3f} | [{t.lo:+.3f}, {t.hi:+.3f}] |"
             )
+        main = a.main_cause
+        out += [
+            "",
+            f"**Main cause:** {main.component}" if main is not None else f"_{NO_CLEAR_CAUSE}_",
+        ]
         out += [
             "",
             "### All setups",
@@ -161,6 +193,9 @@ def markdown(r: RunResult) -> str:
                 f"| {s.name} | {r.scores[s.name].mean():.3f} | {human_bytes(s.index_bytes)} "
                 f"| {_ms(s.latency_p95_ms)} |"
             )
+    warn = limit_warnings(r)
+    if warn:
+        out += ["", "**Truncated chunks:**", "", *[f"- ⚠️ {w}" for w in warn]]
     rec = r.recommendation
     if rec is not None:
         out += ["", "### Cheapest safe setup", ""]
@@ -206,6 +241,8 @@ def proof(r: RunResult) -> dict:
             "query_cost_per_1k_usd": _num(s.query_cost_per_1k_usd),
             "latency_p50_ms": _num(s.latency_p50_ms),
             "latency_p95_ms": _num(s.latency_p95_ms),
+            "token_limit": s.token_limit,
+            "chunks_over_token_limit": s.over_limit,
         }
 
     setups = [r.shadow.setups[m] for m in sorted(r.shadow.setups)]
@@ -233,6 +270,7 @@ def proof(r: RunResult) -> dict:
             "exit_code": r.exit_code,
         },
         "components": r.shadow.components,
+        "main_cause": r.attribution.main_cause.component if r.attribution.main_cause else None,
         "shapley": [
             {"component": s.component, "value": _num(s.value), "ci": [_num(s.lo), _num(s.hi)]}
             for s in r.attribution.shares
@@ -242,6 +280,8 @@ def proof(r: RunResult) -> dict:
             for t in r.attribution.interactions
         ],
         "setups": [setup_dict(s) for s in setups],
+        "environment": environment(),
+        "models": models([s.pipeline.embedder for s in setups]),
         "preview": {
             "n_changed": r.preview.n_changed,
             "n_set_changed": r.preview.n_set_changed,

@@ -55,6 +55,11 @@ class Share:
     lo: float
     hi: float
 
+    @property
+    def clear(self) -> bool:
+        """The confidence interval excludes zero: the effect is distinguishable from noise."""
+        return self.lo > 0 or self.hi < 0
+
 
 @dataclass
 class InteractionTerm:
@@ -73,9 +78,12 @@ class Attribution:
 
     @property
     def main_cause(self) -> Share | None:
-        if not self.shares:
+        """The component with the largest effect whose CI excludes zero; None if no
+        component's effect can be told apart from noise."""
+        clear = [s for s in self.shares if s.clear]
+        if not clear:
             return None
-        return max(self.shares, key=lambda s: abs(s.value))
+        return max(clear, key=lambda s: abs(s.value))
 
 
 def _interval(per_q: np.ndarray, idx: np.ndarray, confidence: float) -> Interval:

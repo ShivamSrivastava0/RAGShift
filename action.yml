@@ -61,7 +61,8 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         MODELS: ${{ inputs.models }}
       run: |
-        if [ "$MODELS" = "true" ]; then spec="$ACTION_PATH[models]"; else spec="$ACTION_PATH"; fi
+        # speed = FAISS, so shrink can time each method's search
+        if [ "$MODELS" = "true" ]; then spec="$ACTION_PATH[models,speed]"; else spec="$ACTION_PATH[speed]"; fi
         python -m pip install --disable-pip-version-check --quiet "$spec"
 
     # Inputs reach the shell only through environment variables, never by ${{ }}

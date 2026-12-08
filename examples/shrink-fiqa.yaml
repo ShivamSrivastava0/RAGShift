@@ -1,0 +1,14 @@
+# The run in the README screenshot: bge-small-en-v1.5 over BEIR FiQA (57,638 documents,
+# 648 test questions). Big enough to time search, so the speed column is filled in.
+# Run: pip install "ragshift[models,speed]" && ragshift shrink examples/shrink-fiqa.yaml
+dataset: {kind: beir, name: fiqa}
+baseline:
+  chunker:   {strategy: sentence, size: 256, overlap: 32}
+  embedder:  {model: BAAI/bge-small-en-v1.5}
+  retriever: {kind: faiss, top_k: 10}
+gate: {metric: ndcg@10, margin: 0.02}
+shrink:
+  methods: [float16, int8, binary+rescore, binary, dims:256]
+  min_agreement: 0.9
+  price_per_gb_month: 0.25                 # replace with your vector store's price
+  project_vectors: 100000000

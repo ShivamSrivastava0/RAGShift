@@ -119,3 +119,48 @@ def test_action_passes_inputs_through_env_only():
     action = yaml.safe_load(Path(__file__).parent.parent.joinpath("action.yml").read_text())
     for step in action["runs"]["steps"]:
         assert "${{ inputs." not in step.get("run", ""), step.get("name")
+
+
+def test_speed_is_measured_with_faiss_on_large_enough_indexes():
+    pytest.importorskip("faiss")
+    docs, queries = clustered(n_docs=20_000, n_queries=30, dim=64)
+    r = shrink_vectors(docs, queries, methods=["int8", "binary+rescore"])
+    assert r.reference_speed is not None and r.speed_note is None
+    assert all(m.speed is not None and r.speedup(m) > 0 for m in r.methods)
+
+
+def test_small_indexes_are_not_timed():
+    docs, queries = clustered(n_docs=500, n_queries=10)
+    r = shrink_vectors(docs, queries, methods=["int8"])
+    assert r.reference_speed is None and "not measured" in r.speed_note
+
+
+def test_speedbench_times_every_method():
+    pytest.importorskip("faiss")
+    from ragshift.bench.shrinkbench import run_speedbench, speedbench_markdown
+
+    rows = run_speedbench(sizes=(2000,), dim=64, rescore_candidates=50)
+    assert [r.spec for r in rows] == ["float32", "float16", "int8", "binary+rescore", "binary"]
+    assert "ms / query" in speedbench_markdown(rows)
+
+
+def test_error_text_with_brackets_is_printed_verbatim(capsys):
+    from ragshift.cli import _fail
+
+    _fail("needs pip install 'ragshift[models]'", 2)
+    assert "ragshift[models]" in capsys.readouterr().err
+
+
+def test_doctor_shows_install_hints_with_extras(monkeypatch):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name in ("sentence_transformers", "faiss") else real(name, *a),
+    )
+    res = CliRunner().invoke(app, ["--no-color", "doctor"], env={"COLUMNS": "200"})
+    assert res.exit_code == 0
+    assert "ragshift[models]" in res.output
+    assert "ragshift[speed]" in res.output

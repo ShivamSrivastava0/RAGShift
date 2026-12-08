@@ -1,12 +1,15 @@
 [project]
 name = "ragshift"
-version = "0.3.0"
-description = "Cut RAG costs without breaking what works: shrink embedding indexes up to 32x with a label-free safety check, prove retrieval changes safe, and blame the component behind a drop."
+version = "0.4.0"
+description = "Find out how far you can compress a vector index (int8, binary, Matryoshka) before search gets worse, with or without relevance labels. Also gates embedding-model, chunking and top-k changes in CI."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Shivam Srivastava" }]
-keywords = ["rag", "retrieval", "evaluation", "embeddings", "quantization", "vector-search", "shapley", "bootstrap"]
+keywords = [
+    "rag", "retrieval", "evaluation", "embeddings", "quantization", "binary-quantization",
+    "vector-search", "vector-database", "faiss", "matryoshka", "ci", "bootstrap", "shapley",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -17,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
@@ -39,12 +43,14 @@ Changelog = "https://github.com/ShivamSrivastava0/RAGShift/blob/main/CHANGELOG.m
 [project.optional-dependencies]
 # Real embedding models. The core (and the test suite) runs without them.
 models = ["sentence-transformers>=3.0"]
+# FAISS kernels to time each compression method's search speed.
+speed = ["faiss-cpu>=1.9"]
 
 [project.scripts]
 ragshift = "ragshift.cli:app"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "ruff>=0.6", "faiss-cpu>=1.9"]
 
 [build-system]
 requires = ["hatchling"]

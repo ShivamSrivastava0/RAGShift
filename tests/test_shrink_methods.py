@@ -83,11 +83,11 @@ def test_int8_scores_match_decoded_vectors(data):
     assert np.allclose(codes.scores(q), q @ codes.decode().T, atol=1e-4)
 
 
-def test_binary_scores_are_q_dot_signs(data):
+def test_binary_scores_are_dims_minus_twice_hamming(data):
     v, q = data
     idx = CompressedIndex(Method("binary"), v)
-    signs = np.where(v > 0, 1.0, -1.0)
-    assert np.allclose(idx.chunk_scores(q), q @ signs.T, atol=1e-4)
+    hamming = ((q > 0)[:, None, :] != (v > 0)[None, :, :]).sum(axis=2)
+    assert np.array_equal(idx.chunk_scores(q), v.shape[1] - 2 * hamming)
     assert idx.memory_bytes == 500 * 8
 
 

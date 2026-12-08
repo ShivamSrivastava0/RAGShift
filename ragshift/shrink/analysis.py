@@ -30,6 +30,9 @@ from ragshift.pipeline.embedders import load_embedder
 from ragshift.pipeline.retrievers import HybridRetriever, Retriever
 from ragshift.shrink.methods import Method, parse_method
 from ragshift.shrink.retriever import CompressedDenseRetriever
+from ragshift.shrink.speed import MIN_VECTORS, Speed
+from ragshift.shrink.speed import available as speed_available
+from ragshift.shrink.speed import measure as measure_speed
 from ragshift.stats import Interval, bootstrap_indices, mde, paired_bootstrap
 from ragshift.verdict import decide
 
@@ -51,6 +54,7 @@ class MethodResult:
     diff: Interval | None = None
     mde: float | None = None
     quality_verdict: str | None = None
+    speed: Speed | None = None  # FAISS search time, when measured
 
     @property
     def spec(self) -> str:
@@ -80,6 +84,8 @@ class ShrinkResult:
     n_documents: int = 0
     source: str = "pipeline"  # "pipeline" (config + dataset) or "vectors" (supplied arrays)
     queries_note: str | None = None  # how the questions were obtained, when not real queries
+    reference_speed: Speed | None = None  # float32 FAISS search time, when measured
+    speed_note: str | None = None  # why speed is missing, or what it covers
     cache_stats: dict = field(default_factory=dict)
     created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
     version: str = __version__
@@ -113,6 +119,21 @@ class ShrinkResult:
         if price is None or proj is None:
             return None
         return (proj[0] - proj[1]) / GB * price
+
+    def speedup(self, m: MethodResult) -> float | None:
+        """float32 time / method time (above 1 = faster), when both were measured."""
+        if self.reference_speed is None or m.speed is None or m.speed.ms_per_query <= 0:
+            return None
+        return self.reference_speed.ms_per_query / m.speed.ms_per_query
+
+    def projected_disk_extra(self, method: Method) -> int | None:
+        """Bytes kept on disk for re-scoring at shrink.project_vectors vectors (0 if none)."""
+        n = self.config.shrink.project_vectors
+        if not n:
+            return None
+        return round(
+            n * (method.disk_bytes_per_vector(self.dim) - method.bytes_per_vector(self.dim))
+        )
 
     def projected(self, method: Method | None) -> tuple[int, int] | None:
         """(float32 bytes, method bytes) at shrink.project_vectors vectors."""
@@ -176,6 +197,33 @@ def evaluate_method(
         ),
         n_changed=int(sum(set(ref_rank[q]) != set(new_rank[q]) for q in qids)),
     )
+
+
+def time_methods(
+    result: ShrinkResult,
+    vectors: np.ndarray,
+    queries: np.ndarray,
+    say,
+) -> None:
+    """Fill in FAISS search times for float32 and every method (no-op without FAISS)."""
+    sc = result.config.shrink
+    if not sc.measure_speed:
+        return
+    if result.n_vectors < MIN_VECTORS:
+        result.speed_note = (
+            f"Search speed not measured: under {MIN_VECTORS:,} vectors, fixed per-query "
+            "overhead dominates."
+        )
+        return
+    if not speed_available():
+        result.speed_note = 'Search speed not measured: pip install "ragshift[speed]" (FAISS).'
+        return
+    say(f"Timing search with FAISS ({len(queries[:100])} queries, one thread)")
+    k = result.top_k
+    cand = sc.rescore_multiplier * k
+    result.reference_speed = measure_speed(Method(), vectors, queries, k, cand)
+    for m in result.methods:
+        m.speed = measure_speed(m.method, vectors, queries, k, cand)
 
 
 def sort_methods(results: list[MethodResult]) -> list[MethodResult]:
@@ -260,7 +308,7 @@ def run_shrink(
             r.quality_verdict = decide(r.diff.lo, r.diff.hi, r.mde, gate.margin)
         results.append(r)
 
-    return ShrinkResult(
+    result = ShrinkResult(
         config=cfg,
         pipeline=p,
         qids=qids,
@@ -277,3 +325,7 @@ def run_shrink(
         n_documents=len(eng.dataset.corpus),
         cache_stats=eng.cache.stats(),
     )
+    time_methods(result, vectors, eng.query_vectors(p), say)
+    if result.reference_speed is not None and p.retriever.kind == "hybrid":
+        result.speed_note = "Speed covers the dense (vector) search only, not BM25 fusion."
+    return result

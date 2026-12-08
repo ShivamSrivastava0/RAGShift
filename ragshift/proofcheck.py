@@ -31,9 +31,10 @@ def verify_proof(path: str | Path) -> ProofCheck:
         raise ValueError(f"{path} is not a RAGShift proof (top level is not an object)")
     claimed = data.pop("proof_hash", None)
     actual = stable_hash(data, length=64)
-    kind = data.get("kind", "run")
+    kind = str(data.get("kind", "run"))
     if kind == "shrink":
         verdict = f"ship {data['chosen']}" if data.get("chosen") else "keep float32"
     else:
-        verdict = (data.get("verdict") or {}).get("verdict")
+        v = data.get("verdict")
+        verdict = v.get("verdict") if isinstance(v, dict) else None
     return ProofCheck(claimed == actual, kind, claimed, actual, verdict)

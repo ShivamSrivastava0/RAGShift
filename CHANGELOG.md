@@ -4,6 +4,73 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- Search speed per compression method: with FAISS installed (`ragshift[speed]`),
+  `shrink` times float32 and every method on the same vectors (exact search, one
+  thread, median of single queries) and shows a `speed` column; also in report.md and
+  proof.json. Indexes under 20,000 vectors are not timed (overhead dominates).
+- `ragshift bench --suite speed`: search time per method at 100k and 1M vectors.
+- ShrinkBench takes several models (`--embedder a,b`), records index size and speed,
+  and reports held-out datasets (not used to choose defaults) separately.
+- ShrinkBench results on 3 models and 5 BEIR datasets (78 cases): the label-free
+  verdict made the same call as labels in 76, and never said ship when labels said no.
+  Full tables in `docs/BENCHMARKS.md`.
+- `examples/shrink-fiqa.yaml` (66k vectors, so the speed column fills in) and
+  `docs/make_screenshots.py`, which regenerates the README screenshot from a real run.
+- Python 3.14 is tested in CI.
+
+### Changed
+- Binary search is now symmetric (Hamming distance between query and document bits),
+  as FAISS `IndexBinaryFlat` and most vector databases' binary quantization do. This is
+  the version that is fast, so quality and speed now describe the same algorithm; the
+  previous asymmetric scoring was more optimistic than what those systems return.
+- `shrink.rescore_multiplier` default 10 → 30: a Hamming shortlist needs more depth
+  (SciFact / NFCorpus with bge-small: x10 kept 0.875 / 0.821 of the float32 top 10,
+  x30 keeps 0.957 / 0.927).
+
+### Trust and integrity (full source audit)
+- Blame: a component is called the "main cause" only when its confidence interval
+  excludes zero; otherwise the report says no component's effect is distinguishable from
+  noise (before, the largest share was always named, even when it was noise).
+- Size ratios use one decimal below 10x (dims:256 is 1.5x smaller, was shown as "2x").
+- Shrink sizes are labelled as vector storage only: IDs, metadata and graph structures
+  (HNSW) are not included and do not shrink. Projections say "in memory" and add the
+  int8 codes binary+rescore keeps on disk; savings say "of memory".
+- An unpriced model's embedding cost reads "not priced" instead of "$0.0000".
+- Latency is labelled for what it is: this machine, query embedding plus RAGShift's
+  exact search, for comparing setups (not databases).
+- `run` reports chunks longer than the embedding model's token limit (counted with the
+  model's own tokenizer); the model silently reads only their start.
+- Proofs record the environment (Python, platform, numpy, torch, transformers,
+  sentence-transformers, FAISS versions) and the exact Hugging Face commit of each
+  model's weights (read offline from the hub cache). `embedder.revision` pins a model
+  to a commit, tag or branch, and is part of the cache identity when set.
+- BEIR datasets unpack into a staging folder and move into place in one step: an
+  interrupted download can no longer leave a partial corpus that later runs would use.
+- JSONL datasets: missing or duplicate ids and malformed lines are errors naming the file
+  and line (before, a missing id became "None" and duplicates silently overwrote).
+- A cached vector store whose keys and vectors disagree in length is ignored, never
+  half-used. `ragshift verify` handles malformed files without crashing.
+- Dataset and network errors print a short message (exit 2) instead of a traceback.
+- `ragshift doctor` shows whether FAISS (speed measurement) is installed.
+
+### Faster and quieter
+- Embedding sorts all texts by length before batching (was per 256-text slice), so
+  batches pad less: 8% faster on NFCorpus (mixed lengths), no change on SciFact (chunks
+  mostly full). Vectors match the unsorted ones to 2e-7.
+- `ragshift doctor` and the embedding progress line show the device. When an NVIDIA GPU
+  is present but PyTorch is a CPU-only build, doctor says so: on a CPU, embedding is
+  bound by the model's arithmetic (15 to 17 chunks/s for bge-small on a 13th-gen
+  laptop i7), and a GPU is the way to go faster without changing the model.
+- Models load from the local Hugging Face cache first: no network check per run once a
+  model is downloaded. Weight-loading progress bars and hub notices are hidden; a
+  "Loading <model>" step shows instead.
+
+### Fixed
+- Error panels dropped bracketed text such as `ragshift[models]` (read as Rich markup).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

@@ -42,6 +42,14 @@ def measure_latency(
     return float(np.percentile(arr, 50)), float(np.percentile(arr, 95))
 
 
+def ratio(ref: float, new: float) -> str:
+    """'1.5x', '4x', '32x': one decimal below 10 so 1.5x is never shown as 2x."""
+    if not new:
+        return "-"
+    x = ref / new
+    return f"{x:.1f}x".replace(".0x", "x") if x < 10 else f"{x:.0f}x"
+
+
 def human_bytes(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if abs(n) < 1024 or unit == "TB":

@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ragshift.costs import human_bytes
+from ragshift.costs import human_bytes, ratio
+from ragshift.env import environment, models
 from ragshift.hashing import stable_hash
 from ragshift.shrink.analysis import MethodResult, ShrinkResult
 from ragshift.verdict import EXPLAIN
@@ -25,15 +26,21 @@ def _num(x: float | None, digits: int = 6) -> float | None:
     return None if x is None else round(float(x), digits)
 
 
+SIZE_SCOPE = (
+    "Sizes are vector storage only. IDs, metadata and index structures (such as an HNSW "
+    "graph) come on top for every method and do not shrink, so a whole index shrinks less."
+)
+
+
 def _times(r: ShrinkResult, m: MethodResult) -> str:
-    return f"{r.reference_bytes / m.memory_bytes:.0f}x" if m.memory_bytes else "-"
+    return ratio(r.reference_bytes, m.memory_bytes)
 
 
 def markdown(r: ShrinkResult) -> str:
     sc, g = r.config.shrink, r.config.gate
     ch = r.chosen
     if ch is not None:
-        title = f"## RAGShift shrink: ✅ ship `{ch.spec}`, {_times(r, ch)} smaller index"
+        title = f"## RAGShift shrink: ✅ ship `{ch.spec}`, {_times(r, ch)} smaller vectors"
     else:
         title = "## RAGShift shrink: ⛔ no compression passed, keep float32"
     where = (
@@ -56,12 +63,17 @@ def markdown(r: ShrinkResult) -> str:
     if r.has_labels:
         head += f" {r.metric} change | CI |"
         sep += "---|---|"
+    timed = r.reference_speed is not None
+    if timed:
+        head += " search ms/query | vs float32 |"
+        sep += "---|---|"
     head += " verdict |"
     sep += "---|"
     out += [head, sep]
     out.append(
         f"| float32 | {human_bytes(r.reference_bytes)} | 1x | 1.00 | |"
         + (" reference | |" if r.has_labels else "")
+        + (f" {r.reference_speed.ms_per_query:.3f} | 1x |" if r.reference_speed else "")
         + " reference |"
     )
     for m in r.methods:
@@ -73,9 +85,21 @@ def markdown(r: ShrinkResult) -> str:
         )
         if r.has_labels and m.diff is not None:
             row += f" {m.diff.mean:+.3f} | [{m.diff.lo:+.3f}, {m.diff.hi:+.3f}] |"
+        if timed:
+            x = r.speedup(m)
+            ms = f"{m.speed.ms_per_query:.3f}" if m.speed else "-"
+            row += f" {ms} | {_speed_ratio(x)} |"
         row += f" {ICON[m.verdict]} {m.verdict} |"
         out.append(row)
     out.append("")
+    if r.speed_note:
+        out += [f"<sub>{r.speed_note}</sub>", ""]
+    elif timed:
+        out += [
+            "<sub>search = FAISS exact search, one thread, median of single queries; "
+            "relative to float32 on the same machine.</sub>",
+            "",
+        ]
     if ch is not None:
         out.append(
             f"**Recommendation:** `{ch.spec}`: {human_bytes(r.reference_bytes)} → "
@@ -95,20 +119,25 @@ def markdown(r: ShrinkResult) -> str:
             )
         saving = r.monthly_saving()
         if saving is not None and saving >= 0.01:
-            out.append(f"Saves **${saving:,.2f}/month** at ${sc.price_per_gb_month}/GB-month.")
+            out.append(
+                f"Saves **${saving:,.2f}/month** of memory at ${sc.price_per_gb_month}/GB-month."
+            )
         proj = r.projected(ch.method)
         if proj is not None:
             big = r.projected_monthly_saving()
+            extra = r.projected_disk_extra(ch.method) or 0
             out.append(
                 f"At {sc.project_vectors:,} vectors: {human_bytes(proj[0])} → "
-                f"{human_bytes(proj[1])} (index storage only, linear in vectors)"
+                f"{human_bytes(proj[1])} in memory (linear in vectors)"
+                + (f", plus {human_bytes(extra)} of int8 codes on disk" if extra else "")
                 + (
-                    f", saving **${big:,.2f}/month** at ${sc.price_per_gb_month}/GB-month."
+                    f"; saves **${big:,.2f}/month** of memory at ${sc.price_per_gb_month}/GB-month."
                     if big is not None
                     else "."
                 )
             )
         out.append("")
+    out += [f"<sub>{SIZE_SCOPE}</sub>", ""]
     deciding = (
         f"the labelled {r.metric} gate (allowed drop {g.margin})"
         if r.has_labels
@@ -138,6 +167,18 @@ def markdown(r: ShrinkResult) -> str:
     return "\n".join(out)
 
 
+def _speed_ratio(x: float | None) -> str:
+    if x is None:
+        return "-"
+    return f"{x:.1f}x faster" if x >= 1 else f"{1 / x:.1f}x slower"
+
+
+def _speed(s) -> dict | None:
+    if s is None:
+        return None
+    return {"ms_per_query": _num(s.ms_per_query), "n_queries": s.n_queries}
+
+
 def _config_dump(r: ShrinkResult) -> dict:
     data = r.config.model_dump()
     if r.source == "vectors":  # dataset and pipelines were not used; don't record them
@@ -162,6 +203,7 @@ def proof(r: ShrinkResult) -> dict:
                 "verdict": m.agreement_verdict,
             },
             "top1_kept": _num(m.top1_kept),
+            "speed": _speed(m.speed),
             "n_changed": m.n_changed,
             "quality": None
             if m.diff is None
@@ -218,6 +260,11 @@ def proof(r: ShrinkResult) -> dict:
             "rescore_multiplier": sc.rescore_multiplier,
         },
         "methods": [method(m) for m in r.methods],
+        "speed": {
+            "engine": "faiss exact search, 1 thread, median of single queries",
+            "float32": _speed(r.reference_speed),
+            "note": r.speed_note,
+        },
         "chosen": ch.spec if ch else None,
         "savings": {
             "bytes": r.saved_bytes,
@@ -233,6 +280,8 @@ def proof(r: ShrinkResult) -> dict:
                 "chosen_bytes": (r.projected(ch.method) or (0, 0))[1] if ch else None,
             },
         },
+        "environment": environment(),
+        "models": models([r.pipeline.embedder] if r.pipeline is not None else []),
         "per_question": per_q,
         "cache": r.cache_stats,
         "exit_code": 0 if ch is not None else 1,

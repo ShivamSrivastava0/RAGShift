@@ -32,6 +32,7 @@ from ragshift.shrink.analysis import (
     parse_methods,
     pick,
     sort_methods,
+    time_methods,
 )
 from ragshift.shrink.methods import CompressedIndex, Method
 from ragshift.stats import bootstrap_indices
@@ -170,7 +171,7 @@ def shrink_vectors(
         new = _as_rankings(_top_k(index.chunk_scores, queries, top_k, exclude), qids)
         results.append(evaluate_method(m, ref, new, qids, top_k, n, dim, cfg, idx))
 
-    return ShrinkResult(
+    result = ShrinkResult(
         config=cfg,
         pipeline=None,
         qids=qids,
@@ -188,3 +189,5 @@ def shrink_vectors(
         source="vectors",
         queries_note=note,
     )
+    time_methods(result, docs, queries, rep.step)
+    return result

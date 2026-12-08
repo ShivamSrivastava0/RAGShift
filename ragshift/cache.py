@@ -146,6 +146,11 @@ class VectorStore:
             try:
                 with np.load(path, allow_pickle=False) as data:
                     keys, vecs = data["keys"], data["vectors"]
+                # a store whose keys and vectors disagree is ignored, never half-used
+                if keys.ndim != 2 or keys.shape[1] != 16 or vecs.ndim != 2:
+                    raise ValueError("malformed vector store")
+                if len(keys) != len(vecs):
+                    raise ValueError("vector store keys and vectors differ in length")
                 self._vecs = np.ascontiguousarray(vecs, dtype=np.float32)
                 self._rows = {k.tobytes(): i for i, k in enumerate(keys)}
             except (OSError, ValueError, KeyError):

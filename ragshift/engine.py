@@ -43,6 +43,9 @@ class SetupResult:
     latency_p50_ms: float | None = None
     latency_p95_ms: float | None = None
     mask: int = 0
+    # chunks longer than the model's token limit (the model only reads their start)
+    over_limit: int | None = None
+    token_limit: int | None = None
 
 
 class Engine:
@@ -82,14 +85,25 @@ class Engine:
         return store.encode(texts, lambda t: self._embed_with_progress(em, t))
 
     def _embed_with_progress(self, em: EmbedderConfig, texts: list[str]) -> np.ndarray:
-        model = load_embedder(em)
-        step = max(em.batch_size * 8, 256)
-        parts = []
-        with self.reporter.task(f"Embedding with {em.model}", len(texts)) as advance:
+        with self.reporter.task(f"Loading {em.model}", 1) as advance:
+            model = load_embedder(em)
+            advance(1)
+        if not texts:
+            return np.zeros((0, model.dim), dtype=np.float32)
+        # Longest texts first across the whole set, not per slice: each batch then holds
+        # texts of similar length, so the model pads (and computes) far less. Each text's
+        # vector does not depend on its batch-mates (padding is masked out); rows are put
+        # back in the caller's order.
+        order = np.argsort([-len(t) for t in texts], kind="stable")
+        step = max(em.batch_size * 16, 512)
+        out = np.empty((len(texts), model.dim), dtype=np.float32)
+        on = getattr(model, "device", "cpu")
+        with self.reporter.task(f"Embedding with {em.model} on {on}", len(texts)) as advance:
             for i in range(0, len(texts), step):
-                parts.append(model.encode(texts[i : i + step], em.batch_size))
-                advance(len(texts[i : i + step]))
-        return np.concatenate(parts) if parts else np.zeros((0, model.dim), dtype=np.float32)
+                rows = order[i : i + step]
+                out[rows] = model.encode([texts[j] for j in rows], em.batch_size)
+                advance(len(rows))
+        return out
 
     def passage_vectors(self, ch: ChunkerConfig, em: EmbedderConfig) -> dict:
         def compute() -> dict:
@@ -106,6 +120,22 @@ class Engine:
         if costs.price_per_million(em.model, self.config.costs) <= 0:
             return int(sum(len(t.split()) for t in texts))
         return int(sum(load_embedder(em).count_tokens(texts)))
+
+    def token_limits(self, ch: ChunkerConfig, em: EmbedderConfig) -> dict:
+        """How many chunks exceed the model's token limit, counted with its own tokenizer
+        (special tokens included, as the model counts them)."""
+
+        def compute() -> dict:
+            model = load_embedder(em)
+            limit = getattr(model, "max_tokens", None)
+            if not limit:
+                return {"limit": None, "over": 0}
+            _, passage_prefix = resolve_prefixes(em)
+            texts = [passage_prefix + t for t in self.chunks(ch).texts]
+            counts = model.count_tokens(texts, special=True)
+            return {"limit": int(limit), "over": int(sum(c > limit for c in counts))}
+
+        return self.cache.get("limits", self.embed_key(ch, em), compute, JSON)
 
     def query_vectors(self, p: PipelineConfig) -> np.ndarray | None:
         if p.retriever.kind == "bm25" or p.embedder is None:
@@ -188,11 +218,15 @@ class Engine:
         dim: int | None = None
         index_bytes = 0
         tokens = 0
+        over_limit: int | None = None
+        token_limit: int | None = None
         if kind in ("faiss", "hybrid") and p.embedder is not None:
             emb = self.passage_vectors(p.chunker, p.embedder)
             dim = int(emb["vectors"].shape[1])
             index_bytes += len(cs) * dim * 4
             tokens = int(emb["tokens"])
+            lim = self.token_limits(p.chunker, p.embedder)
+            over_limit, token_limit = lim["over"], lim["limit"]
         if kind in ("bm25", "hybrid"):
             index_bytes += self._bm25(p).memory_bytes()
 
@@ -215,6 +249,8 @@ class Engine:
             embed_cost_usd=tokens * price / 1e6,
             query_cost_per_1k_usd=query_cost,
             mask=mask,
+            over_limit=over_limit,
+            token_limit=token_limit,
         )
         cc = self.config.costs
         if cc.measure_latency:

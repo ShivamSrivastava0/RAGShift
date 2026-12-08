@@ -8,17 +8,20 @@ spec                what is stored per vector                            bytes (
 ``float32``         the original vector (the reference)                  4d
 ``float16``         half-precision floats                                2d
 ``int8``            one byte per dimension, per-dimension min/max scale  d
-``binary``          one sign bit per dimension                           d/8
+``binary``          one sign bit per dimension (Hamming search)          d/8
 ``binary+rescore``  sign bits in memory; int8 codes on disk re-score     d/8 (+ d disk)
-                    the binary shortlist
+                    the Hamming shortlist with the float32 query
 ``dims:256``        first 256 dimensions, re-normalised (Matryoshka)     4 * 256
 ``dims:256+int8``   truncation, then any of the above                    256
 ==================  ===================================================  ==============
 
-Search is asymmetric: the query stays float32 and is scored against the stored codes,
-which is how int8 and binary indexes are normally searched and loses less than also
-quantizing the query. Scores are exact for the stored codes; the only approximation is
-the compression itself, which is what a shrink check measures.
+float16 and int8 are searched asymmetrically: the query stays float32 and is scored
+against the stored codes, as scalar-quantized indexes (FAISS, Qdrant) do. Binary search
+is symmetric: the query is reduced to sign bits too and documents rank by Hamming
+distance, which is what makes binary search fast (XOR + popcount) and what FAISS
+`IndexBinaryFlat` and the default binary quantization of most vector databases do. The
+re-scoring step then scores the shortlist with the float32 query. Scores are exact for
+the stored codes; the only approximation is the compression itself.
 """
 
 from __future__ import annotations
@@ -173,8 +176,10 @@ class CompressedIndex:
         return int(round(self.n * self.method.disk_bytes_per_vector(self.dim)))
 
     def _binary_scores(self, q: np.ndarray) -> np.ndarray:
-        # asymmetric: q . s where s = 2b - 1 in {-1, +1}, so q . s = 2 (q . b) - sum(q)
+        # symmetric: sign(q) . sign(v) = dims - 2 * hamming(bits(q), bits(v)). With
+        # sq = sign(q) and s = 2b - 1, sq . s = 2 (sq . b) - sum(sq).
         assert self._bits is not None
+        q = np.where(q > 0, 1.0, -1.0).astype(np.float32)
         out = np.empty((q.shape[0], self.n), dtype=np.float32)
         qsum = q.sum(axis=1, keepdims=True)
         for s in range(0, self.n, _BLOCK):
@@ -204,7 +209,7 @@ class CompressedIndex:
         coarse = self._binary_scores(q)
         if not self.method.rescore:
             return coarse
-        # keep the best binary candidates, re-score them with the int8 codes
+        # keep the best Hamming candidates, re-score them with the float32 query and int8
         assert self._int8 is not None
         m = min(self.rescore_candidates, self.n)
         shortlist = np.argpartition(-coarse, m - 1, axis=1)[:, :m]

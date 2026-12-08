@@ -278,7 +278,7 @@ def render_run(console: Console, r: RunResult) -> None:
         main = a.main_cause
         for s in sorted(a.shares, key=lambda s: s.value):
             name = Text(s.component, style="bold" if s is main else "")
-            if s is main and abs(s.value) > 0:
+            if s is main:
                 name.append("  ← main cause" if uni else "  <- main cause", style="warn")
             t.add_row(
                 name, signed(s.value), diverging(s.value, scale, unicode=uni), ci_text(s.lo, s.hi)
@@ -291,6 +291,10 @@ def render_run(console: Console, r: RunResult) -> None:
                 ci_text(it.lo, it.hi),
             )
         console.print(t)
+        if main is None:
+            from ragshift.report import NO_CLEAR_CAUSE
+
+            console.print(Text(NO_CLEAR_CAUSE, style="muted"))
 
     cost = Table(box=box.SIMPLE_HEAD, header_style="muted", title="Cost", title_justify="left")
     cost.add_column("")
@@ -325,6 +329,19 @@ def render_run(console: Console, r: RunResult) -> None:
             pct(c.embed_cost_usd, b.embed_cost_usd),
         )
     console.print(cost)
+    if b.latency_p95_ms is not None:
+        console.print(
+            Text(
+                "latency: this machine, query embedding + RAGShift's exact search; "
+                "compares setups, not databases",
+                style="muted",
+            )
+        )
+
+    from ragshift.report import limit_warnings
+
+    for w in limit_warnings(r):
+        console.print(Text(w, style="warn"))
 
     rec = r.recommendation
     if rec is not None:
@@ -364,7 +381,9 @@ def render_run(console: Console, r: RunResult) -> None:
 
 
 def _times(ref: int, new: int) -> str:
-    return f"{ref / new:.0f}x smaller" if new else "-"
+    from ragshift.costs import ratio
+
+    return f"{ratio(ref, new)} smaller vectors" if new else "-"
 
 
 def render_shrink(console: Console, r: ShrinkResult) -> None:
@@ -386,7 +405,8 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
     )
     if r.queries_note:
         console.print(Text(r.queries_note, style="warn"))
-    wide = console.width >= 100
+    wide = console.width >= 100  # room for the size bar
+    roomy = console.width >= 124  # and for the agreement interval
     t = Table(
         box=box.SIMPLE_HEAD, header_style="muted", pad_edge=False, show_edge=False, padding=(0, 1)
     )
@@ -394,9 +414,12 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
     t.add_column("index", justify="right", no_wrap=True)
     if wide:
         t.add_column("", no_wrap=True)
-    t.add_column(f"kept@{k}" + (" (CI)" if wide else ""), justify="right", no_wrap=True)
+    t.add_column(f"kept@{k}" + (" (CI)" if roomy else ""), justify="right", no_wrap=True)
     if r.has_labels:
         t.add_column(f"{r.metric} change (CI)", justify="right", no_wrap=True)
+    timed = r.reference_speed is not None
+    if timed:
+        t.add_column("speed", justify="right", no_wrap=True)
     t.add_column("verdict", justify="center", no_wrap=True)
 
     def row(*cells: RenderableType, size: float) -> None:
@@ -411,6 +434,9 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
     ]
     if r.has_labels:
         ref_cells.append(Text("-", style="muted"))
+    if timed:
+        assert r.reference_speed is not None
+        ref_cells.append(Text("1x", style="muted"))
     row(*ref_cells, Text("reference", style="muted"), size=1.0)
     for m in r.methods:
         chosen = m is r.chosen
@@ -420,7 +446,7 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
             Text(mark + m.spec, style="good" if chosen else "bold"),
             human_bytes(m.memory_bytes),
             Text.assemble(
-                (f"{a.mean:.2f}", "num"), (f" [{a.lo:.2f}, {a.hi:.2f}]" if wide else "", "muted")
+                (f"{a.mean:.2f}", "num"), (f" [{a.lo:.2f}, {a.hi:.2f}]" if roomy else "", "muted")
             ),
         ]
         if r.has_labels:
@@ -428,10 +454,36 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
             cells.append(
                 Text.assemble(signed(m.diff.mean), " ", ci_text(m.diff.lo, m.diff.hi, digits=2))
             )
+        if timed:
+            cells.append(_speed_cell(r.speedup(m)))
         cells.append(badge(m.verdict))
         row(*cells, size=m.memory_bytes / r.reference_bytes if r.reference_bytes else 0.0)
     console.print(t)
+    if r.speed_note:
+        console.print(Text(r.speed_note, style="muted"))
+    elif timed:
+        assert r.reference_speed is not None
+        console.print(
+            Text(
+                f"speed = float32 time ({_ms(r.reference_speed.ms_per_query)}/query) / method "
+                f"time; FAISS exact search, 1 thread, median of {r.reference_speed.n_queries} "
+                "single queries, this machine",
+                style="muted",
+            )
+        )
     console.print(_shrink_summary(r, uni))
+
+
+def _ms(ms: float) -> str:
+    return f"{ms:.2f} ms" if ms < 10 else f"{ms:.0f} ms"
+
+
+def _speed_cell(x: float | None) -> Text:
+    if x is None:
+        return Text("-", style="muted")
+    if x >= 1.0:
+        return Text(f"{x:.1f}x" if x < 10 else f"{x:.0f}x", style="good")
+    return Text(f"{x:.2f}x", style="warn")
 
 
 def _shrink_summary(r: ShrinkResult, uni: bool) -> Panel:
@@ -485,7 +537,7 @@ def _shrink_summary(r: ShrinkResult, uni: bool) -> Panel:
             Text.assemble(
                 ("Saves ", ""),
                 (f"${saving:,.2f}/month", "good"),
-                (f" at ${price}/GB-month", "muted"),
+                (f" of memory at ${price}/GB-month", "muted"),
             )
         )
     proj = r.projected(ch.method)
@@ -498,10 +550,18 @@ def _shrink_summary(r: ShrinkResult, uni: bool) -> Panel:
         if big is not None:
             at_scale.append_text(
                 Text.assemble(
-                    ", saves ", (f"${big:,.2f}/month", "good"), (f" at ${price}/GB-month", "muted")
+                    ", saves ",
+                    (f"${big:,.2f}/month", "good"),
+                    (f" of memory at ${price}/GB-month", "muted"),
                 )
             )
         lines.append(at_scale)
+        extra = r.projected_disk_extra(ch.method)
+        if extra:
+            lines.append(Text(f"plus {human_bytes(extra)} of int8 codes on disk", style="muted"))
+    from ragshift.shrink.report import SIZE_SCOPE
+
+    lines.append(Text(SIZE_SCOPE, style="muted"))
     return Panel(
         Group(*lines),
         title="[bold]Recommendation[/bold]",
