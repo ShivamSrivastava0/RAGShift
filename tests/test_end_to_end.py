@@ -139,3 +139,18 @@ def test_shuffled_document_order_is_a_true_no_op(tmp_path):
         res = run(cfg, cache=Cache(tmp_path / kind), write=False, do_recommend=False)
         assert res.preview.n_changed == 0, kind
         assert res.diff.mean == 0.0 and res.verdict == "PASS"
+
+
+def test_benches_run_on_toy(tmp_path):
+    from ragshift.bench.migrationbench import SCENARIOS, bench_markdown, run_bench
+    from ragshift.bench.shrinkbench import run_shrinkbench, shrinkbench_markdown
+
+    noop = [s for s in SCENARIOS if s.fault is None]
+    rows = run_bench(
+        {"kind": "toy"}, "hash:256", "hash:32", cache_dir=str(tmp_path), scenarios=noop
+    )
+    assert rows[0].verdict == "PASS" and "no-op" in bench_markdown(rows, "toy")
+
+    srows = run_shrinkbench(("toy",), "hash:256", ("int8", "binary"), cache_dir=str(tmp_path))
+    assert {r.spec for r in srows} == {"int8", "binary"}
+    assert "same ship" in shrinkbench_markdown(srows, "hash:256")

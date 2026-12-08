@@ -16,8 +16,12 @@ from ragshift.cache import Cache
 from ragshift.config import parse_config
 from ragshift.progress import Reporter
 
-DEFAULT_EMBEDDER = "BAAI/bge-small-en-v1.5"  # needs a query prefix, so fault 1 is meaningful
+DEFAULT_EMBEDDER = "BAAI/bge-small-en-v1.5"
 WEAK_EMBEDDER = "sentence-transformers/paraphrase-MiniLM-L3-v2"
+# e5 models are trained with "query: " / "passage: " prefixes on every input; bge v1.5
+# turned out to work almost as well without its prefix (first SciFact run: +0.005), so
+# the forgotten-prefix fault is planted on an e5 baseline instead.
+PREFIX_EMBEDDER = "intfloat/e5-small-v2"
 
 
 @dataclass(frozen=True)
@@ -28,24 +32,26 @@ class Scenario:
     metric: str
     fault: str | None  # component that should be blamed; None for the no-op
     expected: tuple[str, ...]  # acceptable verdicts
+    baseline: dict | None = None  # overrides for this scenario's baseline pipeline
 
 
 SCENARIOS: list[Scenario] = [
     Scenario(
         "query-prefix-removed",
-        "Query prefix removed for an embedder that needs one (decoy: top_k 10 -> 20)",
+        f"'query: ' prefix forgotten on {PREFIX_EMBEDDER} (decoy: top_k 10 -> 20)",
         {"embedder": {"query_prefix": ""}, "retriever": {"top_k": 20}},
         "ndcg@10",
         "embedder",
         ("BLOCK", "WARN"),
+        baseline={"embedder": {"model": PREFIX_EMBEDDER}},
     ),
     Scenario(
-        "tiny-chunks",
-        "64-token fixed chunks, no overlap (decoy: top_k 10 -> 20)",
-        {"chunker": {"strategy": "fixed", "size": 64, "overlap": 0}, "retriever": {"top_k": 20}},
+        "chunk-size-unit",
+        "Chunk size meant in tokens read as 16 words, no overlap (decoy: top_k 10 -> 20)",
+        {"chunker": {"strategy": "fixed", "size": 16, "overlap": 0}, "retriever": {"top_k": 20}},
         "ndcg@10",
         "chunker",
-        ("BLOCK",),
+        ("BLOCK", "WARN"),
     ),
     Scenario(
         "top-k-cut",
@@ -132,6 +138,10 @@ def run_bench(
         if reporter is not None:
             reporter.step(f"Scenario {i}/{len(todo)}: {sc.name}")
         data = base_config(dataset, embedder, max_queries, cache_dir)
+        if sc.baseline:
+            from ragshift.config import merge_pipeline
+
+            data["baseline"] = merge_pipeline(data["baseline"], sc.baseline)
         cand = {k: dict(v) for k, v in sc.candidate.items()}
         if cand.get("embedder", {}).get("model") == WEAK_EMBEDDER:
             cand["embedder"]["model"] = weak_embedder

@@ -298,7 +298,10 @@ def _print_json(path: Path | None) -> None:
 
 @app.command()
 def bench(
-    dataset: str = typer.Option("scifact", help="BEIR dataset name, or 'toy'."),
+    suite: str = typer.Option("migration", help="migration (planted faults) or shrink."),
+    dataset: str = typer.Option(
+        "scifact", help="BEIR dataset name(s), comma-separated for shrink; or 'toy'."
+    ),
     embedder: str = typer.Option("BAAI/bge-small-en-v1.5", help="Baseline embedding model."),
     weak_embedder: str = typer.Option(
         "sentence-transformers/paraphrase-MiniLM-L3-v2", help="Model for the weak-embedder fault."
@@ -306,15 +309,31 @@ def bench(
     max_queries: int | None = typer.Option(None, help="Use only the first N questions."),
     out: Path = typer.Option(Path("bench_results.md"), help="Markdown results file."),
 ) -> None:
-    """MigrationBench: planted faults with decoys, plus a no-op control."""
-    from ragshift.bench.migrationbench import bench_markdown, run_bench
-
+    """Benchmarks: [bold]migration[/bold] (planted faults, decoys, a no-op control) or
+    [bold]shrink[/bold] (label-free vs labelled compression verdicts)."""
     c = state.console
-    banner(c, f"MigrationBench on {dataset}")
-    ds = {"kind": "toy"} if dataset == "toy" else {"kind": "beir", "name": dataset}
-    with LiveReporter(c, enabled=not state.quiet) as rep:
-        rows = _guarded(lambda: run_bench(ds, embedder, weak_embedder, max_queries, reporter=rep))
-    md = bench_markdown(rows, dataset)
+    if suite == "migration":
+        from ragshift.bench.migrationbench import bench_markdown, run_bench
+
+        banner(c, f"MigrationBench on {dataset}")
+        ds = {"kind": "toy"} if dataset == "toy" else {"kind": "beir", "name": dataset}
+        with LiveReporter(c, enabled=not state.quiet) as rep:
+            rows = _guarded(
+                lambda: run_bench(ds, embedder, weak_embedder, max_queries, reporter=rep)
+            )
+        md = bench_markdown(rows, dataset)
+    elif suite == "shrink":
+        from ragshift.bench.shrinkbench import run_shrinkbench, shrinkbench_markdown
+
+        names = tuple(d.strip() for d in dataset.split(",") if d.strip())
+        banner(c, f"ShrinkBench on {', '.join(names)}")
+        with LiveReporter(c, enabled=not state.quiet) as rep:
+            srows = _guarded(
+                lambda: run_shrinkbench(names, embedder, max_queries=max_queries, reporter=rep)
+            )
+        md = shrinkbench_markdown(srows, embedder)
+    else:
+        raise _fail(f"unknown suite {suite!r}", 2, "Use --suite migration or --suite shrink.")
     out.write_text(md, encoding="utf-8")
     c.print(md)
     c.print(f"[muted]Wrote {out}[/muted]")
