@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-09
 
 ### Added
 - `ragshift.shrink.methods`: float16, int8 (per-dimension affine), binary, binary with
@@ -29,6 +29,18 @@ All notable changes are listed here. The format follows
 - ShrinkBench (`ragshift bench --suite shrink`): runs the label-free and the labelled
   shrink verdicts side by side on BEIR datasets and counts how often they make the same
   ship / don't-ship call, including truncation of a non-Matryoshka model (should fail).
+
+### Security
+- Dataset names are validated as plain BEIR ids; downloads are capped (4 GB) along with
+  the unpacked archive size (16 GB); network timeout; zip-slip check kept and tested.
+- Download notices go to stderr so `--json` output stays valid.
+- Ruff security rules (flake8-bandit) in lint; `pip-audit` of locked dependencies in CI;
+  Dependabot; `SECURITY.md` with the threat model.
+
+### Release
+- CI on Linux (3.11-3.13), Windows and macOS; package build checked with `twine`.
+- Release workflow: PyPI trusted publishing from version-matched tags, after tests.
+- `py.typed`, PyPI classifiers and project URLs. Measured results in the README.
 
 ### Fixed
 - MigrationBench: two planted faults did no measurable damage on SciFact (first run),

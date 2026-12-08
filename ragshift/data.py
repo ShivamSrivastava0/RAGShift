@@ -9,8 +9,9 @@ from __future__ import annotations
 import csv
 import json
 import os
-import shutil
+import re
 import ssl
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -149,26 +150,58 @@ def _ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
+BEIR_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+MAX_DOWNLOAD_BYTES = 4 * 1024**3  # largest BEIR zip is ~1 GB
+MAX_UNPACKED_BYTES = 16 * 1024**3  # guards against zip bombs
+TIMEOUT_S = 60
+
+
 def download_beir(name: str, root: Path | None = None) -> Path:
-    """Download and unpack a BEIR dataset once; later calls reuse the local copy."""
+    """Download and unpack a BEIR dataset once; later calls reuse the local copy.
+
+    The name must be a plain BEIR id (it becomes part of a URL and a folder name), the
+    download and the unpacked size are capped, every archive path must stay inside the
+    data folder, and TLS is always verified.
+    """
+    if not BEIR_NAME.match(name):
+        raise ValueError(f"not a BEIR dataset name: {name!r} (expected e.g. 'scifact')")
     root = (root or data_home()) / "beir"
     target = root / name
     if (target / "corpus.jsonl").exists():
         return target
+
     root.mkdir(parents=True, exist_ok=True)
     url = BEIR_URL.format(name=name)
-    print(f"Downloading BEIR dataset {name!r} from {url} ...")
+    # stderr, so `--json` output on stdout stays valid JSON
+    print(f"Downloading BEIR dataset {name!r} from {url} ...", file=sys.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         zpath = Path(tmp) / f"{name}.zip"
-        with urllib.request.urlopen(url, context=_ssl_context()) as resp, zpath.open("wb") as out:
-            shutil.copyfileobj(resp, out)
+        ctx = _ssl_context()
+        with (
+            urllib.request.urlopen(url, context=ctx, timeout=TIMEOUT_S) as resp,  # noqa: S310
+            zpath.open("wb") as out,
+        ):
+            _copy_capped(resp, out, MAX_DOWNLOAD_BYTES)
         with zipfile.ZipFile(zpath) as zf:
             dest = root.resolve()
-            for member in zf.namelist():
-                resolved = (dest / member).resolve()
+            total = 0
+            for info in zf.infolist():
+                resolved = (dest / info.filename).resolve()
                 if not resolved.is_relative_to(dest):
-                    raise ValueError(f"unsafe path in archive: {member}")
+                    raise ValueError(f"unsafe path in archive: {info.filename}")
+                total += info.file_size
+            if total > MAX_UNPACKED_BYTES:
+                raise ValueError(f"archive unpacks to {total} bytes, over the safety limit")
             zf.extractall(dest)
     if not (target / "corpus.jsonl").exists():
         raise FileNotFoundError(f"downloaded archive did not contain {name}/corpus.jsonl")
     return target
+
+
+def _copy_capped(src, dst, limit: int, chunk: int = 1 << 20) -> None:
+    copied = 0
+    while block := src.read(chunk):
+        copied += len(block)
+        if copied > limit:
+            raise ValueError(f"download is larger than {limit} bytes; refusing to continue")
+        dst.write(block)

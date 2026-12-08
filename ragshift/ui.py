@@ -476,23 +476,30 @@ def _shrink_summary(r: ShrinkResult, uni: bool) -> Panel:
                 style="muted",
             )
         )
+    price = r.config.shrink.price_per_gb_month
     saving = r.monthly_saving()
-    if saving is not None:
+    if saving is not None and saving >= 0.01:
         lines.append(
             Text.assemble(
                 ("Saves ", ""),
                 (f"${saving:,.2f}/month", "good"),
-                (f" at ${r.config.shrink.price_per_gb_month}/GB-month", "muted"),
+                (f" at ${price}/GB-month", "muted"),
             )
         )
     proj = r.projected(ch.method)
     if proj is not None:
-        lines.append(
-            Text.assemble(
-                (f"At {r.config.shrink.project_vectors:,} vectors: ", "muted"),
-                (f"{human_bytes(proj[0])} {arrow} {human_bytes(proj[1])}", "bold"),
-            )
+        at_scale = Text.assemble(
+            (f"At {r.config.shrink.project_vectors:,} vectors: ", "muted"),
+            (f"{human_bytes(proj[0])} {arrow} {human_bytes(proj[1])}", "bold"),
         )
+        big = r.projected_monthly_saving()
+        if big is not None:
+            at_scale.append_text(
+                Text.assemble(
+                    ", saves ", (f"${big:,.2f}/month", "good"), (f" at ${price}/GB-month", "muted")
+                )
+            )
+        lines.append(at_scale)
     return Panel(
         Group(*lines),
         title="[bold]Recommendation[/bold]",

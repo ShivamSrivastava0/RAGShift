@@ -1,6 +1,6 @@
 """RAGShift: cut RAG costs without breaking what works."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from ragshift.api import RunResult, preview, recommend, run, shrink  # noqa: E402
 from ragshift.config import ConfigError, RagShiftConfig, load_config, parse_config  # noqa: E402

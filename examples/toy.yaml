@@ -10,3 +10,4 @@ candidate:
   retriever: {top_k: 3}
 gate: {metric: ndcg@10, margin: 0.02, n_boot: 2000}
 recommend: {split_seed: 7, held_out: 0.5}
+shrink: {methods: [float16, int8, binary+rescore, binary], project_vectors: 10000000}

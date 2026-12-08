@@ -2,22 +2,66 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
-      - name: Toy demo through the CLI
-        run: uv run ragshift run examples/toy.yaml --out demo || test $? -eq 1
+      - name: Toy demo through the CLI (exit 1 = gate failed, which the demo expects)
+        shell: bash
+        run: |
+          uv run ragshift run examples/toy.yaml --out demo-run || test $? -eq 1
+          uv run ragshift shrink examples/toy.yaml --out demo-shrink
+          uv run ragshift verify demo-run/proof.json
+          uv run ragshift verify demo-shrink/proof.json
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Audit locked dependencies for known vulnerabilities
+        run: |
+          uv export --locked --no-hashes --no-emit-project --format requirements-txt -o requirements.txt
+          uvx pip-audit --strict -r requirements.txt
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - run: uvx twine check --strict dist/*
