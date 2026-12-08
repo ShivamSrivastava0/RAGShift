@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `ragshift.shrink.methods`: float16, int8 (per-dimension affine), binary, binary with
+  int8 re-scoring, and Matryoshka dimension truncation, combinable as specs such as
+  `dims:256+int8`. Asymmetric search (float32 queries against stored codes).
+- `CompressedDenseRetriever`: a drop-in dense retriever over compressed vectors.
+
 ### Changed
 - Cache no longer uses `pickle`: results are JSON, arrays load with `allow_pickle=False`,
   and cache keys are validated so they can never name a path outside the cache.
