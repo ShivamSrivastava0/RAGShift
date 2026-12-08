@@ -4,6 +4,7 @@ dependency-free hashing embedder for tests and offline demos (model name "hash" 
 
 from __future__ import annotations
 
+import os
 import re
 import zlib
 from typing import Protocol
@@ -83,6 +84,9 @@ class HashEmbedder:
 
 class SentenceTransformerEmbedder:
     def __init__(self, model: str, device: str | None = None, max_seq_length: int | None = None):
+        # Windows without developer mode cannot create symlinks; the hub then copies files
+        # and warns on every load. The copy is correct, so the warning is only noise.
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as err:
@@ -112,7 +116,9 @@ class SentenceTransformerEmbedder:
         tok = self.model.tokenizer
         out: list[int] = []
         for i in range(0, len(texts), 1024):
-            ids = tok(texts[i : i + 1024], add_special_tokens=False, truncation=False)["input_ids"]
+            batch = texts[i : i + 1024]
+            # counting only: texts longer than the model limit are expected, so no warning
+            ids = tok(batch, add_special_tokens=False, truncation=False, verbose=False)["input_ids"]
             out.extend(len(x) for x in ids)
         return out
 
