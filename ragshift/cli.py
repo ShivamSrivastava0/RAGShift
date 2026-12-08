@@ -146,6 +146,36 @@ def init(
 
 
 @app.command()
+def shrink(
+    config: Path = typer.Argument(..., help="Path to ragshift.yaml (uses the baseline)."),
+    methods: str | None = typer.Option(
+        None, "--methods", "-m", help="Comma-separated, e.g. int8,binary+rescore,dims:256+int8"
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
+    json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
+) -> None:
+    """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
+    from ragshift.api import shrink as do_shrink
+    from ragshift.ui import render_shrink
+
+    cfg = _load(config)
+    specs = [m.strip() for m in methods.split(",") if m.strip()] if methods else None
+    if specs is not None:
+        cfg = _load_override(cfg, specs)
+    c = state.console
+    if not json_out:
+        banner(c, "shrink")
+    with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
+        result = _guarded(lambda: do_shrink(cfg, out_dir=out, reporter=rep))
+    if json_out:
+        _print_json(result.out_dir / "proof.json" if result.out_dir else None)
+    else:
+        render_shrink(c, result)
+        c.print(f"[muted]Report and proof:[/muted] {result.out_dir}")
+    raise typer.Exit(0 if result.chosen is not None else 1)
+
+
+@app.command()
 def preview(config: Path = typer.Argument(..., help="Path to ragshift.yaml")) -> None:
     """Label-free: how many questions get different results."""
     from ragshift.api import preview as do_preview
@@ -224,36 +254,6 @@ def recommend_cmd(
     c.print(t)
     if rec.chosen is not None:
         c.print(f"[good]Recommended:[/good] {rec.chosen.setup.name} ({describe(rec.chosen.setup)})")
-
-
-@app.command()
-def shrink(
-    config: Path = typer.Argument(..., help="Path to ragshift.yaml (uses the baseline)."),
-    methods: str | None = typer.Option(
-        None, "--methods", "-m", help="Comma-separated, e.g. int8,binary+rescore,dims:256+int8"
-    ),
-    out: Path | None = typer.Option(None, "--out", help="Folder for report.md and proof.json."),
-    json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
-) -> None:
-    """Compress the index (int8, binary, Matryoshka) and prove what it costs."""
-    from ragshift.api import shrink as do_shrink
-    from ragshift.ui import render_shrink
-
-    cfg = _load(config)
-    specs = [m.strip() for m in methods.split(",") if m.strip()] if methods else None
-    if specs is not None:
-        cfg = _load_override(cfg, specs)
-    c = state.console
-    if not json_out:
-        banner(c, "shrink")
-    with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
-        result = _guarded(lambda: do_shrink(cfg, out_dir=out, reporter=rep))
-    if json_out:
-        _print_json(result.out_dir / "proof.json" if result.out_dir else None)
-    else:
-        render_shrink(c, result)
-        c.print(f"[muted]Report and proof:[/muted] {result.out_dir}")
-    raise typer.Exit(0 if result.chosen is not None else 1)
 
 
 @app.command()

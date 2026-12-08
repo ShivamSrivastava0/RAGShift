@@ -1,0 +1,13 @@
+# Shrink only: compress the index you run today and check what it costs.
+# No candidate is needed. Run: ragshift shrink examples/shrink.yaml
+dataset: {kind: beir, name: scifact}     # or {kind: jsonl, path: ./logged_queries} (no qrels needed)
+baseline:
+  chunker:   {strategy: sentence, size: 256, overlap: 32}
+  embedder:  {model: BAAI/bge-small-en-v1.5}
+  retriever: {kind: faiss, top_k: 10}
+gate: {metric: ndcg@10, margin: 0.02}      # used when the dataset has labels
+shrink:
+  methods: [float16, int8, binary+rescore, binary, dims:256]
+  min_agreement: 0.9
+  price_per_gb_month: 0.25                 # replace with your vector store's price
+  project_vectors: 100000000

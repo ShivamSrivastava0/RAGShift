@@ -87,13 +87,19 @@ def markdown(r: ShrinkResult) -> str:
                 f"{human_bytes(ch.disk_bytes)} stored in total."
             )
         saving = r.monthly_saving()
-        if saving is not None:
+        if saving is not None and saving >= 0.01:
             out.append(f"Saves **${saving:,.2f}/month** at ${sc.price_per_gb_month}/GB-month.")
         proj = r.projected(ch.method)
         if proj is not None:
+            big = r.projected_monthly_saving()
             out.append(
                 f"At {sc.project_vectors:,} vectors: {human_bytes(proj[0])} → "
-                f"{human_bytes(proj[1])} (index storage only, linear in vectors)."
+                f"{human_bytes(proj[1])} (index storage only, linear in vectors)"
+                + (
+                    f", saving **${big:,.2f}/month** at ${sc.price_per_gb_month}/GB-month."
+                    if big is not None
+                    else "."
+                )
             )
         out.append("")
     deciding = (
@@ -201,6 +207,7 @@ def proof(r: ShrinkResult) -> dict:
             "bytes": r.saved_bytes,
             "fraction_of_float32": _num(r.reduction),
             "usd_per_month": _num(r.monthly_saving(), 2),
+            "usd_per_month_projected": _num(r.projected_monthly_saving(), 2),
             "price_per_gb_month": sc.price_per_gb_month,
             "projection": None
             if not sc.project_vectors

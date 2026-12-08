@@ -104,6 +104,14 @@ class ShrinkResult:
             return None
         return self.saved_bytes / GB * price
 
+    def projected_monthly_saving(self) -> float | None:
+        """Monthly saving at shrink.project_vectors, when both price and scale are set."""
+        price = self.config.shrink.price_per_gb_month
+        proj = self.projected(self.chosen.method) if self.chosen else None
+        if price is None or proj is None:
+            return None
+        return (proj[0] - proj[1]) / GB * price
+
     def projected(self, method: Method | None) -> tuple[int, int] | None:
         """(float32 bytes, method bytes) at shrink.project_vectors vectors."""
         n = self.config.shrink.project_vectors

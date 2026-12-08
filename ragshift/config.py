@@ -39,6 +39,8 @@ class DatasetConfig(_Model):
     def _check(self) -> DatasetConfig:
         if self.kind == "beir" and not self.name:
             raise ValueError("dataset.kind 'beir' needs dataset.name, for example 'scifact'")
+        if self.kind == "beir" and not re.match(r"^[a-z0-9][a-z0-9-]{0,63}$", self.name or ""):
+            raise ValueError(f"dataset.name {self.name!r} is not a BEIR id, e.g. 'scifact'")
         if self.kind == "jsonl" and not self.path:
             raise ValueError("dataset.kind 'jsonl' needs dataset.path (a folder)")
         return self

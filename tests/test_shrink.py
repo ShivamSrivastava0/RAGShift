@@ -97,3 +97,11 @@ def test_shrink_writes_report_and_verifiable_proof(tmp_path):
     data["methods"][0]["verdict"] = "PASS" if data["methods"][0]["verdict"] != "PASS" else "BLOCK"
     proof_path.write_text(json.dumps(data), encoding="utf-8")
     assert not verify_proof(proof_path).ok
+
+
+def test_projected_saving(tmp_path):
+    res = shrink(
+        cfg(price_per_gb_month=0.5, project_vectors=1_000_000), cache=Cache(tmp_path), write=False
+    )
+    full, small = res.projected(res.chosen.method)
+    assert res.projected_monthly_saving() == pytest.approx((full - small) / 1024**3 * 0.5)

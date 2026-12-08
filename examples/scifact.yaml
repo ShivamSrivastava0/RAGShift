@@ -12,3 +12,9 @@ candidate:
 gate: {metric: ndcg@10, margin: 0.02, confidence: 0.95}
 costs: {prices_per_million_tokens: {}}    # empty = local models, cost 0
 recommend: {split_seed: 7, held_out: 0.5}
+# `ragshift shrink` compresses the baseline's vectors and checks what that costs.
+shrink:
+  methods: [float16, int8, binary+rescore, binary]   # also dims:256, dims:256+int8, ...
+  min_agreement: 0.9          # label-free gate: keep >= 90% of the float32 top-k
+  # price_per_gb_month: 0.25  # your vector-store price, for a $/month line
+  # project_vectors: 100000000

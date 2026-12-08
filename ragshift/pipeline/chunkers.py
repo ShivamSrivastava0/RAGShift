@@ -91,7 +91,7 @@ def chunk_text(text: str, cfg: ChunkerConfig) -> list[list[str]]:
 def chunk_corpus(corpus: dict[str, str], cfg: ChunkerConfig) -> ChunkSet:
     order = list(corpus)
     if cfg.shuffle_seed is not None:
-        random.Random(cfg.shuffle_seed).shuffle(order)
+        random.Random(cfg.shuffle_seed).shuffle(order)  # noqa: S311 (seeded test shuffle)
     doc_ids: list[str] = []
     texts: list[str] = []
     owner: list[int] = []
