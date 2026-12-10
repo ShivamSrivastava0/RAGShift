@@ -183,7 +183,7 @@ ragshift bench --suite speed
 binary+rescore re-scores a Hamming shortlist of 300 with int8 codes. Random unit vectors: speed depends on size and dimension, not content.
 
 Timings on a laptop move by roughly 10-30% between runs (FiQA's binary+rescore measured
-13.1x in the ShrinkBench run and 9.6x in the README screenshot run). Compare methods
+13.1x in the ShrinkBench run, and 9.6x and 12x in two runs of the README screenshot). Compare methods
 within one run, not across machines.
 
 ## MigrationBench: planted faults with known causes

@@ -9,10 +9,10 @@
 binary and Matryoshka compression on your own data and tells you which ones are safe to
 ship, with a confidence interval, with or without relevance labels.
 
-![ragshift shrink on BEIR FiQA](https://raw.githubusercontent.com/ShivamSrivastava0/RAGShift/main/docs/shrink.svg)
+![ragshift shrink on BEIR FiQA](https://raw.githubusercontent.com/ShivamSrivastava0/RAGShift/main/docs/shrink.png)
 
 That is `bge-small-en-v1.5` over BEIR FiQA (66,174 vectors, 648 questions). Binary codes
-with re-scoring take 3% of the memory, search about 10x faster and lose 0.004 nDCG@10.
+with re-scoring take 3% of the memory, search 10-13x faster and lose 0.004 nDCG@10.
 The same compression on `e5-small-v2` loses 0.089. Whether it is safe depends on your
 model and your data, so check instead of guessing.
 

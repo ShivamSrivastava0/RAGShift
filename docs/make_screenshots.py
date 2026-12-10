@@ -2,12 +2,18 @@
 
     uv run python docs/make_screenshots.py
 
-Each SVG is Rich's own export of what the CLI prints: nothing is edited by hand.
+Each SVG is Rich's own export of what the CLI prints: nothing is edited by hand. A PNG
+copy is rendered with headless Chrome or Edge when one is installed, because the GitHub
+Marketplace does not display SVG images.
 """
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from rich.console import Console
@@ -19,6 +25,46 @@ HERE = Path(__file__).parent
 ROOT = HERE.parent
 
 
+BROWSERS = (
+    "chrome",
+    "msedge",
+    "chromium",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+
+
+def to_png(svg: Path) -> None:
+    """Render `svg` to a PNG next to it at 2x, if a Chromium-based browser is available."""
+    browser = next((b for b in BROWSERS if shutil.which(b) or Path(b).exists()), None)
+    if browser is None:
+        print("no Chrome or Edge found: PNG not rendered", file=sys.stderr)
+        return
+    m = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg.read_text(encoding="utf-8"))
+    assert m, "Rich SVG without a viewBox"
+    w, h = (round(float(x)) + 1 for x in m.groups())
+    with tempfile.TemporaryDirectory() as profile:
+        subprocess.run(  # noqa: S603 - fixed arguments, local file
+            [
+                shutil.which(browser) or browser,
+                "--headless=new",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                f"--user-data-dir={profile}",
+                "--force-device-scale-factor=2",
+                f"--window-size={w},{h}",
+                "--default-background-color=00000000",
+                f"--screenshot={svg.with_suffix('.png')}",
+                svg.resolve().as_uri(),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+    print(f"wrote {svg.with_suffix('.png')}", file=sys.stderr)
+
+
 def capture(title: str, command: str, draw) -> None:
     console = Console(
         record=True, width=100, force_terminal=True, color_system="truecolor", theme=THEME
@@ -28,6 +74,7 @@ def capture(title: str, command: str, draw) -> None:
     out = HERE / f"{title}.svg"
     console.save_svg(str(out), title=command)
     print(f"wrote {out}", file=sys.stderr)
+    to_png(out)
 
 
 def main() -> None:
