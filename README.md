@@ -5,29 +5,45 @@
 [![Python](https://img.shields.io/pypi/pyversions/ragshift)](https://pypi.org/project/ragshift/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**How small can your vector index get before search gets worse?** RAGShift tries int8,
-binary and Matryoshka compression on your own data and tells you which ones are safe to
-ship, with a confidence interval, with or without relevance labels.
-
-![ragshift shrink on BEIR FiQA](https://raw.githubusercontent.com/ShivamSrivastava0/RAGShift/main/docs/shrink.png)
-
-That is `bge-small-en-v1.5` over BEIR FiQA (66,174 vectors, 648 questions). Binary codes
-with re-scoring take 3% of the memory, search 10-13x faster and lose 0.004 nDCG@10.
-The same compression on `e5-small-v2` loses 0.089. Whether it is safe depends on your
-model and your data, so check instead of guessing.
+**Stop guessing your RAG settings.** RAGShift tries embedding models, chunk sizes,
+retrievers, top-k and vector compression on your own questions, picks the best setup
+that holds up on questions it never saw, and builds it as an index you can search. Every
+number comes with a confidence interval and a proof file.
 
 ```bash
 pip install "ragshift[models,speed]"
-ragshift shrink --vectors docs.npy --queries queries.npy   # vectors you already have, any model or DB
+ragshift tune ragshift.yaml                    # try every combination, keep the best that holds up
+ragshift build tuned.yaml                      # write the winner as a searchable index
+ragshift search ragshift-index "how do I reset my password?"
 ```
 
-It also checks the other changes RAG teams make (a new embedding model, a different chunk
-size, a smaller top-k), says whether the change is safe, and names the component that
-caused a drop. It runs in CI as a GitHub Action and writes a proof file you can verify.
+| command | the question it answers |
+|---|---|
+| [`tune`](#tune-find-the-best-setup) | What is the best retrieval setup for **my** data? |
+| [`build` / `search`](#build-and-search) | Give me that setup as an index my app can query. |
+| [`shrink`](#shrink-compress-the-index) | How small can the index get before search gets worse? Works without labels. |
+| [`run`](#run-check-a-pipeline-change) | Is this change safe to ship, and which component caused a drop? Runs in CI. |
+
+![ragshift shrink on BEIR FiQA](https://raw.githubusercontent.com/ShivamSrivastava0/RAGShift/main/docs/shrink.png)
+
+That is `shrink` with `bge-small-en-v1.5` over BEIR FiQA (66,174 vectors, 648 questions).
+Binary codes with re-scoring take 3% of the memory, search 10-13x faster and lose 0.004
+nDCG@10. The same compression on `e5-small-v2` loses 0.089. What is safe depends on your
+model and your data, so RAGShift measures it instead of guessing.
+
+**Why trust it?** Settings are picked on one half of your questions and confirmed on the
+other half, so a lucky winner cannot sneak through. On five public benchmarks, tune found
+setups with 18-36x smaller indexes that passed that check in 14 of 15 runs (measurably
+better in 7), and kept the default in the one run where its pick did not hold up. The
+label-free check made the same ship / don't-ship call as human relevance labels in 76 of
+78 cases and never said ship when labels said no. Misses are published next to the hits
+in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Contents
 
 - [Install](#install)
+- [Tune: find the best setup](#tune-find-the-best-setup)
+- [Build and search](#build-and-search)
 - [Shrink: compress the index](#shrink-compress-the-index)
 - [Bring your own vectors](#bring-your-own-vectors)
 - [Run: check a pipeline change](#run-check-a-pipeline-change)
@@ -54,9 +70,75 @@ Try it offline in a few seconds:
 
 ```bash
 ragshift init --toy          # demo config: built-in corpus, hashing embedder, no downloads
+ragshift tune ragshift.yaml
 ragshift shrink ragshift.yaml
 ragshift run ragshift.yaml
 ```
+
+## Tune: find the best setup
+
+List the options you want to try. Each list is optional; an empty one keeps your
+current value.
+
+```yaml
+# ragshift.yaml
+dataset:  {kind: jsonl, path: ./my_data}       # corpus.jsonl + queries.jsonl + qrels.tsv
+baseline:                                      # what you run today
+  chunker:   {strategy: sentence, size: 256, overlap: 32}
+  embedder:  {model: BAAI/bge-small-en-v1.5}
+  retriever: {kind: faiss, top_k: 10}
+tune:
+  embedders:   [{model: BAAI/bge-small-en-v1.5}, {model: BAAI/bge-base-en-v1.5}]
+  chunkers:    [{size: 256, overlap: 32}, {size: 512, overlap: 64}]
+  retrievers:  [{kind: faiss}, {kind: hybrid}, {kind: bm25}]
+  top_k:       [5, 10]
+  compression: [float32, int8, binary+rescore]
+```
+
+```bash
+ragshift tune ragshift.yaml
+```
+
+RAGShift builds every combination (here 2 x 2 x 3 x 2 x 3, with duplicates such as
+compressed BM25 removed) and scores each one per question. Each model embeds each chunk
+set once, whatever the number of setups. Then:
+
+1. Your questions are split in two with a fixed seed. Choosing only looks at the first
+   half.
+2. Every setup that is not measurably worse than the best one (its bootstrap interval
+   against the best stays above `-margin`) is "as good as the best". The smallest index
+   among them is the pick.
+3. The pick is checked once against your current setup on the second half, questions it
+   never saw. It is recommended only if that check passes; otherwise you keep what you
+   have. The report also shows the pick's score on both halves, so you can see how much
+   picking the top of many tries flattered it.
+
+You get `report.md`, a `proof.json` that `ragshift verify` can check, and `tuned.yaml`:
+your config with the winning setup as the baseline, ready for `ragshift build`. Tuning
+needs relevance labels (qrels): picking "the best" needs a quality score. Without
+labels, use `shrink` and `run`, which compare against what you have.
+
+## Build and search
+
+```bash
+ragshift build tuned.yaml --out my-index      # or any ragshift.yaml; builds its baseline
+ragshift search my-index "how do volcanoes erupt?" -k 5
+```
+
+```python
+from ragshift import Index
+
+index = Index.load("my-index")
+for hit in index.search("how do volcanoes erupt?", k=5):
+    print(hit.doc_id, round(hit.score, 3), hit.text)  # text: the best-matching chunk
+```
+
+The index folder holds plain files: `chunks.jsonl`, `vectors.npz` (compressed:
+float16, int8 codes or sign bits) and `manifest.json` with the pipeline, the model's
+exact commit and a SHA-256 of every file, checked on load. Nothing is pickled. Search
+runs the same code that tune and shrink measured, so it returns exactly the rankings
+those numbers came from; a test checks this for every retriever and compression. Pass
+the hits' text to the LLM of your choice.
 
 ## Shrink: compress the index
 
@@ -181,10 +263,10 @@ is `MDE = 2.8 x SD(d) / sqrt(n)`.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: ShivamSrivastava0/RAGShift@v0.4.0
+- uses: ShivamSrivastava0/RAGShift@v0.5.0
   id: ragshift
   with:
-    command: run              # or shrink
+    command: run              # or shrink, or tune
     config: ragshift.yaml     # shrink can take vectors: docs.npy (and queries:) instead
 ```
 
@@ -206,6 +288,28 @@ show whether it was edited. `--json` prints the proof to stdout.
 
 Every number here comes from a command you can run. Full tables, including the cases
 that went wrong, are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+### Does the tuned pick hold up?
+
+TuneBench starts from a common default (bge-small, 256-token chunks, dense search,
+float32) and tunes 38 setups on five BEIR datasets, each with three question splits:
+
+```bash
+ragshift bench --suite tune --dataset scifact,nfcorpus,arguana,scidocs,fiqa
+```
+
+| | result |
+|---|---|
+| tunes that switched | 14 / 15, every one passing the held-out check |
+| held-out improvement entirely above zero | 7 / 15 |
+| index size of the chosen setup | 18-36x smaller than the default |
+| mean held-out change in nDCG@10 | +0.015 |
+| mean regret against the hindsight best | 0.004 |
+| picks that failed the held-out check | 1 (FiQA), so the default was kept |
+
+Much smaller, no worse within the 0.02 margin and often better, confirmed on questions
+the choice never saw. The per-split
+table, including the miss, is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md#tunebench-does-the-tuned-pick-hold-up-on-questions-it-never-saw).
 
 ### Is the label-free check right?
 
@@ -296,9 +400,10 @@ fails a CI gate by default, so this change would not have shipped unnoticed.
   search; a chunk two chunkers produce identically is embedded once. Nothing is pickled.
 - **One resampling plan per run.** The verdict, every Shapley interval and the
   recommender use the same bootstrap samples, so their intervals are comparable.
-- **Tested.** 108 tests run offline in seconds: the compression arithmetic, Hamming
+- **Tested.** 136 tests run offline in seconds: the compression arithmetic, Hamming
   scores, Shapley axioms against brute force, the no-op control, cache safety, the
-  download guards and the claims the report is allowed to make.
+  download guards, built indexes returning exactly the measured rankings, and the
+  claims the report is allowed to make.
 
 [SECURITY.md](SECURITY.md) lists the threat model. [CHANGELOG.md](CHANGELOG.md) lists every
 change, including the ones that corrected earlier numbers.

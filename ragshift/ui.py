@@ -37,8 +37,10 @@ from ragshift.verdict import EXPLAIN
 
 if TYPE_CHECKING:
     from ragshift.api import RunResult
+    from ragshift.index import BuildResult
     from ragshift.preview import PreviewResult
     from ragshift.shrink.analysis import ShrinkResult
+    from ragshift.tune import TuneResult
 
 THEME = Theme(
     {
@@ -571,3 +573,137 @@ def _shrink_summary(r: ShrinkResult, uni: bool) -> Panel:
         border_style="green",
         box=box.ROUNDED,
     )
+
+
+# ---- tune / build / search ----------------------------------------------------------
+
+
+def render_tune(console: Console, r: TuneResult, rows: int = 12) -> None:
+    from ragshift.tune_report import change_text
+
+    uni = _unicode(console)
+    console.print()
+    console.print(
+        Text.assemble(
+            ("Tried ", "bold"),
+            (f"{len(r.setups)}", "num"),
+            " setups on ",
+            (r.dataset_name, "bold"),
+            (
+                f"   picked on {r.n_tune} questions, checked on {r.n_held} held-out",
+                "muted",
+            ),
+        )
+    )
+    top = max(s.tune_mean for s in r.setups) or 1.0
+    biggest = max(s.index_bytes for s in r.setups) or 1
+    t = Table(
+        box=box.SIMPLE_HEAD, header_style="muted", pad_edge=False, show_edge=False, padding=(0, 1)
+    )
+    t.add_column("", no_wrap=True)
+    t.add_column("setup")
+    t.add_column("index", justify="right", no_wrap=True)
+    t.add_column("", no_wrap=True)
+    t.add_column(r.metric, justify="right", no_wrap=True)
+    t.add_column(
+        "vs best (CI)" if console.width >= 110 else "vs best", justify="right", no_wrap=True
+    )
+    shown = r.setups[:rows]
+    for extra in (r.pick, r.baseline):
+        if extra not in shown:
+            shown.append(extra)
+    for s in shown:
+        mark = "*" if s is r.pick else ("·" if uni else "-") if s.as_good_as_best else ""
+        name = Text(s.name, style="bold" if s is r.pick else "")
+        if s.is_baseline:
+            name.append("  today", style="muted")
+        v = s.vs_best
+        if v is None or s is r.best:
+            vs: RenderableType = Text("best", style="good")
+        elif console.width >= 110:
+            vs = Text.assemble(signed(v.mean), " ", ci_text(v.lo, v.hi))
+        else:
+            vs = signed(v.mean)
+        t.add_row(
+            Text(mark, style="good"),
+            name,
+            human_bytes(s.index_bytes),
+            bar(s.index_bytes / biggest, width=10, style="muted", unicode=uni),
+            Text(f"{s.tune_mean:.3f}", style="num" if s.tune_mean >= top - 1e-12 else ""),
+            vs,
+        )
+    console.print(t)
+    hidden = len(r.setups) - rows
+    if hidden > 0:
+        console.print(Text(f"... and {hidden} more in report.md", style="muted"))
+    console.print(
+        Text(
+            f"* the pick: smallest setup not measurably worse than the best "
+            f"(interval above -{r.config.gate.margin})",
+            style="muted",
+        )
+    )
+    detail = (
+        f"Pick vs today on {r.n_held} held-out questions: {r.held.mean:+.3f} "
+        f"[{r.held.lo:+.3f}, {r.held.hi:+.3f}], MDE {r.held_mde:.3f}. "
+        f"Tuning said {r.pick.tune_mean:.3f}, held-out says {r.pick.held_mean:.3f}."
+    )
+    if r.switches:
+        head: RenderableType = Text.assemble(
+            ("Use ", "bold"), (r.chosen.name, "bold"), ("  ", ""), (change_text(r), "")
+        )
+    elif r.pick.is_baseline:
+        head = Text("Keep your current setup: nothing tried was smaller and as good.", style="bold")
+    else:
+        head = Text.assemble(
+            ("Keep your current setup: ", "bold"),
+            (f"the pick ({r.pick.name}) did not hold up on held-out questions.", ""),
+        )
+    console.print(verdict_panel(r.held_verdict, head, detail))
+
+
+def render_build(console: Console, b: BuildResult) -> None:
+    from ragshift.costs import ratio
+
+    console.print()
+    smaller = (
+        f"  ({ratio(b.float32_bytes, b.memory_bytes)} smaller than float32)"
+        if b.memory_bytes and b.memory_bytes < b.float32_bytes
+        else ""
+    )
+    console.print(
+        Text.assemble(
+            ("Built ", "bold"),
+            (str(b.out_dir), "num"),
+            "  ",
+            (f"{b.n_docs:,}", "num"),
+            " documents, ",
+            (f"{b.n_chunks:,}", "num"),
+            " chunks, ",
+            (b.compression, "bold"),
+            ", ",
+            (human_bytes(b.memory_bytes), "num"),
+            (smaller, "muted"),
+        )
+    )
+    console.print(Text("Search it:", style="muted"))
+    console.print(f'  ragshift search {b.out_dir} "your question"')
+    snippet = f"Index.load(r'{b.out_dir}').search('your question')"
+    console.print(
+        f'  python -c "from ragshift import Index; print({snippet})"',
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def render_hits(console: Console, query: str, hits: list) -> None:
+    console.print(Text.assemble(("Q ", "brand"), (query, "bold")))
+    t = Table(box=box.SIMPLE_HEAD, header_style="muted", pad_edge=False, show_edge=False)
+    t.add_column("#", justify="right", no_wrap=True)
+    t.add_column("doc", no_wrap=True)
+    t.add_column("score", justify="right", no_wrap=True)
+    t.add_column("best chunk")
+    for i, h in enumerate(hits, start=1):
+        text = h.text if len(h.text) <= 160 else h.text[:157] + "..."
+        t.add_row(str(i), h.doc_id, f"{h.score:.3f}", Text(text, style="muted"))
+    console.print(t)

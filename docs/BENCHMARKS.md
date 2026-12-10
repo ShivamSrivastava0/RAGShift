@@ -1,7 +1,7 @@
 # Benchmarks
 
 Every table here is the unedited output of the command above it, run on one laptop
-(Intel i7-13650HX, RTX 4050 for embedding, Windows 11, Python 3.14, RAGShift 0.4.0).
+(Intel i7-13650HX, RTX 4050 for embedding, Windows 11, Python 3.14; RAGShift 0.4.0, and 0.5.0 for TuneBench).
 Search timings use the CPU only. Rows marked **no** are misses and stay in.
 
 To reproduce, install `ragshift[models,speed]` and run the commands. Datasets and models
@@ -158,6 +158,59 @@ Speed: float32 search time / method search time, FAISS exact search, one thread,
 - **float16 and int8 are not faster in FAISS exact search.** They save memory but search
   3-6x slower than float32 on this CPU, because FAISS converts each code back to float as it
   compares. Binary codes are both smaller and faster.
+
+## TuneBench: does the tuned pick hold up on questions it never saw?
+
+Each tune starts from a common default (bge-small-en-v1.5, 256-token sentence chunks with
+32 overlap, dense search, top 10, float32) and tries 38 setups: bge-small-en-v1.5,
+bge-base-en-v1.5 and e5-small-v2; 256/32 and 512/64 chunks; dense, hybrid and BM25
+search; float32, int8 and binary+rescore. Each dataset is tuned with three different
+question splits (seeds 7, 11, 13). Picks are made on half of the questions and checked
+once against the default on the other half; "optimism" is the pick's tuning score minus
+its held-out score, "regret" is how far the chosen setup's held-out score is from the
+best of all 38 in hindsight.
+
+```bash
+ragshift bench --suite tune --dataset scifact,nfcorpus,arguana,scidocs,fiqa
+```
+
+| dataset | split | chosen | held-out change (CI) | verdict | size vs today | optimism | regret |
+|---|---|---|---|---|---|---|---|
+| scifact | 7 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.022 (-0.006, +0.050) | PASS | 20x smaller | +0.044 | 0.005 |
+| scifact | 11 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.011 (-0.017, +0.038) | PASS | 20x smaller | -0.026 | 0.005 |
+| scifact | 13 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.042 (+0.012, +0.072) | PASS | 20x smaller | -0.002 | 0.004 |
+| nfcorpus | 7 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.027 (+0.009, +0.045) | PASS | 22x smaller | -0.007 | 0.002 |
+| nfcorpus | 11 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.031 (+0.012, +0.051) | PASS | 22x smaller | +0.050 | 0.002 |
+| nfcorpus | 13 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.016 (-0.003, +0.037) | PASS | 22x smaller | +0.000 | 0.004 |
+| arguana | 7 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.021 (+0.010, +0.032) | PASS | 18x smaller | +0.015 | 0.000 |
+| arguana | 11 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.020 (+0.008, +0.032) | PASS | 18x smaller | +0.001 | 0.000 |
+| arguana | 13 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.019 (+0.008, +0.030) | PASS | 18x smaller | -0.008 | 0.000 |
+| scidocs | 7 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.011 (+0.001, +0.022) | PASS | 18x smaller | +0.017 | 0.000 |
+| scidocs | 11 | bge-small-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.002 (-0.000, +0.004) | PASS | 36x smaller | -0.008 | 0.014 |
+| scidocs | 13 | bge-base-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.005 (-0.005, +0.016) | PASS | 18x smaller | +0.019 | 0.000 |
+| fiqa | 7 | bge-small-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | +0.007 (-0.003, +0.017) | PASS | 36x smaller | -0.044 | 0.008 |
+| fiqa | 11 | bge-small-en-v1.5, sentence 512/64, faiss, k10, binary+rescore | -0.001 (-0.011, +0.008) | PASS | 36x smaller | +0.057 | 0.011 |
+| fiqa | 13 | keep baseline | -0.010 (-0.034, +0.012) | INCONCLUSIVE | same | +0.019 | 0.001 |
+
+What the numbers say:
+
+- **14 of 15 tunes switched, and every switch passed the held-out check** (non-inferior
+  within 0.02 nDCG@10). In 7 of the 15 the held-out interval is entirely above zero: a
+  measurable improvement, not only "no worse".
+- **The chosen indexes are 18-36x smaller** than the default's float32 index: 512-token
+  chunks mean fewer vectors, and binary+rescore stores 1 bit per dimension in memory.
+- **Mean held-out gain +0.015 nDCG@10**, mean regret 0.004 (largest 0.014): the pick is
+  close to the best setup hindsight would have chosen.
+- **Optimism averages +0.008 but swings from -0.044 to +0.057 per split.** With about
+  150-325 questions per half, a single tuning score is noisy, which is why the pick is
+  made with intervals and confirmed on held-out questions instead of trusting the top
+  score.
+- **One pick failed its check** (FiQA, split 13: -0.010, interval -0.034 to +0.012,
+  INCONCLUSIVE), so tune kept the default, as designed. One switch (FiQA, split 11)
+  scored 0.001 below the default on held-out questions, well inside the margin.
+- Across splits the pick is stable: bge-base with 512-token chunks and binary+rescore on
+  four datasets; bge-small with the same settings on FiQA and one SCIDOCS split. Hybrid
+  and BM25 search never won on these datasets with these models.
 
 ## Search speed
 

@@ -238,4 +238,51 @@ def shrink_vectors(
     return result
 
 
-__all__ = ["RunResult", "preview", "run", "recommend", "shrink", "shrink_vectors", "setup_name"]
+def tune(
+    config: RagShiftConfig,
+    dataset: Dataset | None = None,
+    cache: Cache | None = None,
+    *,
+    write: bool = True,
+    out_dir: str | Path | None = None,
+    reporter: Reporter | None = None,
+):
+    """Try every combination in `config.tune` and pick the best setup that holds up on
+    held-out questions. Needs relevance labels. Returns a `TuneResult`; `.chosen` is the
+    setup to use. Writes report.md, proof.json and tuned.yaml unless `write=False`."""
+    from ragshift.tune import run_tune
+
+    result = run_tune(_engine(config, dataset, cache, reporter))
+    if write:
+        from ragshift.tune_report import write_outputs
+
+        root = Path(out_dir) if out_dir else Path(config.cache_dir) / "tune" / result.created
+        result.out_dir = write_outputs(result, root)
+    return result
+
+
+def build(
+    config: RagShiftConfig,
+    out_dir: str | Path | None = None,
+    *,
+    compression: str | None = None,
+    reporter: Reporter | None = None,
+):
+    """Write the baseline pipeline (chunks, compressed vectors, manifest) to a folder
+    that `Index.load` searches. Defaults: build.out and build.compression."""
+    from ragshift.index import build_index
+
+    return build_index(config, out_dir, compression=compression, reporter=reporter)
+
+
+__all__ = [
+    "RunResult",
+    "build",
+    "tune",
+    "preview",
+    "run",
+    "recommend",
+    "shrink",
+    "shrink_vectors",
+    "setup_name",
+]

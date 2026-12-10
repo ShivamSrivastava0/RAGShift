@@ -4,6 +4,29 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-10
+
+RAGShift now finds the best setup and builds it, not only checks the one you have.
+
+### Added
+- `ragshift tune`: tries every combination of the embedding models, chunkers,
+  retrievers (dense, BM25, hybrid), top-k values and compression methods listed under
+  `tune:`. Picks the smallest index that is not measurably worse than the best setup on
+  half of the questions, then checks that pick once against the current setup on the
+  other half. Recommends switching only when that held-out check passes. Writes
+  report.md, proof.json (verifiable with `ragshift verify`) and `tuned.yaml`. Needs
+  relevance labels. Every model embeds each chunk set once, however many setups use it.
+- `ragshift build`: writes a pipeline as an index folder (chunks.jsonl, compressed
+  vectors.npz, manifest.json with the model commit and a SHA-256 per file). No pickles;
+  file hashes are checked on load.
+- `ragshift search` and `ragshift.Index`: `Index.load(folder).search("question", k=5)`
+  returns document ids, scores and the best-matching chunk. Returns exactly the rankings
+  tune and shrink measured (tested for every retriever and compression).
+- `ragshift bench --suite tune` (TuneBench): does the pick hold up on held-out
+  questions, how much did picking flatter it, and how far is it from the hindsight best.
+- The GitHub Action takes `command: tune`.
+- `ragshift init` writes a `tune:` section; the toy demo tunes offline.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

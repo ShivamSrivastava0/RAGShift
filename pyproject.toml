@@ -1,13 +1,13 @@
 [project]
 name = "ragshift"
-version = "0.4.0"
-description = "Find out how far you can compress a vector index (int8, binary, Matryoshka) before search gets worse, with or without relevance labels. Also gates embedding-model, chunking and top-k changes in CI."
+version = "0.5.0"
+description = "Find the best RAG retrieval setup for your data: tune embedding models, chunking, hybrid search, top-k and vector compression (int8, binary), confirm the pick on held-out questions, and build it as a searchable index. Gates every change in CI."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Shivam Srivastava" }]
 keywords = [
-    "rag", "retrieval", "evaluation", "embeddings", "quantization", "binary-quantization",
+    "rag", "retrieval", "evaluation", "hyperparameter-tuning", "optimization", "hybrid-search", "bm25", "embeddings", "quantization", "binary-quantization",
     "vector-search", "vector-database", "faiss", "matryoshka", "ci", "bootstrap", "shapley",
 ]
 classifiers = [

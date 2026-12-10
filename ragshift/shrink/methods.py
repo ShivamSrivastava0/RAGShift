@@ -167,6 +167,35 @@ class CompressedIndex:
             if method.rescore:
                 self._int8 = Int8Codes.fit(v)
 
+    def to_arrays(self) -> dict[str, np.ndarray]:
+        """The stored codes, for saving with np.savez (no pickled objects)."""
+        out: dict[str, np.ndarray] = {}
+        if self._float is not None:
+            out["float"] = self._float
+        if self._bits is not None:
+            out["bits"] = self._bits
+        if self._int8 is not None:
+            out.update(codes=self._int8.codes, low=self._int8.low, scale=self._int8.scale)
+        return out
+
+    @classmethod
+    def from_arrays(
+        cls, method: Method, arrays: dict[str, np.ndarray], dim: int, rescore_candidates: int
+    ) -> CompressedIndex:
+        """Rebuild an index from `to_arrays()` output without the original vectors."""
+        self = cls.__new__(cls)
+        self.method, self.dim = method, int(dim)
+        self.rescore_candidates = max(1, int(rescore_candidates))
+        self._float = arrays.get("float")
+        self._bits = arrays.get("bits")
+        self._int8 = None
+        if "codes" in arrays:
+            self._int8 = Int8Codes(arrays["codes"], arrays["low"], arrays["scale"])
+        stored = next(a for a in (self._float, self._bits, arrays.get("codes")) if a is not None)
+        self.n = int(stored.shape[0])
+        self.stored_dim = min(method.dims or self.dim, self.dim)
+        return self
+
     @property
     def memory_bytes(self) -> int:
         return int(round(self.n * self.method.bytes_per_vector(self.dim)))

@@ -20,6 +20,7 @@ public benchmark data and loads embedding models. The defences:
 | Man-in-the-middle on downloads | TLS is always verified, against the OS trust store when `truststore` is available. Verification is never disabled. |
 | Code execution from model repositories | Models load through `sentence-transformers` with `trust_remote_code` left at its default (`False`). Models that need custom code are not supported. |
 | Code execution from vector files (`shrink --vectors`) | Only `.npy` / `.npz`, loaded with `allow_pickle=False`; shapes, dtypes and NaN values are checked before use. |
+| Code execution or swapped data from a built index (`Index.load`) | Chunks are JSON lines, vectors load with `allow_pickle=False`; `manifest.json` records a SHA-256 of every file and loading refuses a file that changed. Like proofs, this catches corruption and swaps, not someone who also rewrites the manifest. |
 | Command injection through GitHub Action inputs | The action passes every input to its scripts through environment variables, never by `${{ }}` substitution into the script; a test checks this. |
 | Half-written downloads used as data | Archives unpack into a staging folder and move into place in one step; an interrupted download leaves nothing behind. |
 | Silent model changes upstream | Proofs record each model's exact Hugging Face commit; `embedder.revision` pins one. Models load from the local hub cache first. |

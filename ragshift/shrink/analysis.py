@@ -23,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from ragshift import __version__
+from ragshift.cache import JSON
 from ragshift.config import ConfigError, PipelineConfig, RagShiftConfig
 from ragshift.engine import Engine
+from ragshift.hashing import stable_hash
 from ragshift.metrics import score_queries
 from ragshift.pipeline.embedders import load_embedder
 from ragshift.pipeline.retrievers import HybridRetriever, Retriever
@@ -282,11 +284,26 @@ def _compressed_retriever(eng: Engine, p: PipelineConfig, method: Method) -> Ret
 
 
 def compressed_rankings(eng: Engine, p: PipelineConfig, method: Method) -> dict[str, list[str]]:
-    ret = _compressed_retriever(eng, p, method)
+    """Top-k doc ids per question from the compressed index, cached like float32 results
+    (keyed by everything that decides them: the search inputs, the method, k and the
+    re-scoring depth), so re-running shrink or tune does not search again."""
     k = p.retriever.top_k
-    idx = ret.rank(eng.query_texts, k, eng.query_prefix(p), eng.query_vectors(p))
-    doc_ids = ret.chunks.doc_ids
-    return {q: [doc_ids[i] for i in row] for q, row in zip(eng.qids, idx, strict=True)}
+    key = stable_hash(
+        {
+            "search": eng.results_key(p),
+            "method": method.spec,
+            "k": k,
+            "rescore": eng.config.shrink.rescore_multiplier * k,
+        }
+    )
+
+    def compute() -> dict[str, list[str]]:
+        ret = _compressed_retriever(eng, p, method)
+        idx = ret.rank(eng.query_texts, k, eng.query_prefix(p), eng.query_vectors(p))
+        doc_ids = ret.chunks.doc_ids
+        return {q: [doc_ids[i] for i in row] for q, row in zip(eng.qids, idx, strict=True)}
+
+    return eng.cache.get("results", "shrink-" + key, compute, JSON)
 
 
 def run_shrink(

@@ -135,16 +135,19 @@ class BM25Retriever(Retriever):
             self._postings[term] = (ids_a, weights.astype(np.float32))
             self.n_postings += len(ids)
 
-    def doc_scores(
-        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
-    ) -> np.ndarray:
+    def chunk_scores(self, texts: list[str]) -> np.ndarray:
         scores = np.zeros((len(texts), len(self.chunks)), dtype=np.float32)
         for row, text in enumerate(texts):
             for term in tokenize(text):
                 hit = self._postings.get(term)
                 if hit is not None:
                     np.add.at(scores[row], hit[0], hit[1])
-        return np.maximum.reduceat(scores, self.chunks.starts, axis=1)
+        return scores
+
+    def doc_scores(
+        self, texts: list[str], query_prefix: str = "", query_vectors: np.ndarray | None = None
+    ) -> np.ndarray:
+        return np.maximum.reduceat(self.chunk_scores(texts), self.chunks.starts, axis=1)
 
     def memory_bytes(self) -> int:
         # one int32 chunk id + one float32 weight per posting

@@ -1,5 +1,5 @@
 name: RAGShift
-description: Check a vector index compression or RAG retrieval change before it ships; fails the job if search gets worse.
+description: Find the best RAG retrieval setup for your data and fail CI when a model, chunking or compression change hurts search.
 author: Shivam Srivastava
 branding:
   icon: shield
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   command:
-    description: "`run` (is this retrieval change safe?) or `shrink` (how small can the index be?)."
+    description: "`run` (is this retrieval change safe?), `shrink` (how small can the index be?) or `tune` (what is the best setup?)."
     required: false
     default: run
   config:
@@ -37,7 +37,7 @@ inputs:
 
 outputs:
   verdict:
-    description: "`run`: PASS, WARN, BLOCK or INCONCLUSIVE. `shrink`: the chosen method, or `none`."
+    description: "`run`: PASS, WARN, BLOCK or INCONCLUSIVE. `shrink`: the chosen method, or `none`. `tune`: the chosen setup, or `baseline`."
     value: ${{ steps.check.outputs.verdict }}
   exit-code:
     description: RAGShift's exit code (0 passed, 1 gate failed, 2 configuration error).
@@ -78,6 +78,7 @@ runs:
       run: |
         case "$COMMAND" in
           run) args=(run "$CONFIG") ;;
+          tune) args=(tune "$CONFIG") ;;
           shrink)
             if [ -n "$VECTORS" ]; then
               args=(shrink --vectors "$VECTORS")
@@ -86,7 +87,7 @@ runs:
             else
               args=(shrink "$CONFIG")
             fi ;;
-          *) echo "::error::command must be 'run' or 'shrink', got '$COMMAND'"; exit 2 ;;
+          *) echo "::error::command must be 'run', 'shrink' or 'tune', got '$COMMAND'"; exit 2 ;;
         esac
         set +e
         ragshift --no-color "${args[@]}" --out "$OUT"
@@ -98,7 +99,13 @@ runs:
           verdict=$(python - "$OUT/proof.json" <<'PY'
         import json, sys
         d = json.load(open(sys.argv[1], encoding="utf-8"))
-        print(d["verdict"]["verdict"] if d.get("kind") != "shrink" else (d["chosen"] or "none"))
+        kind = d.get("kind", "run")
+        if kind == "shrink":
+            print(d["chosen"] or "none")
+        elif kind == "tune":
+            print(d["chosen"] if d["switch"] else "baseline")
+        else:
+            print(d["verdict"]["verdict"])
         PY
         )
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"

@@ -1,4 +1,5 @@
-"""Command line: ragshift init | preview | run | recommend | shrink | verify | bench | doctor.
+"""Command line: ragshift init | tune | build | search | shrink | run | preview | recommend |
+verify | bench | doctor.
 
 Exit codes: 0 success or a passing gate; 1 the gate failed (verdict in gate.fail_on, or
 no compression passed); 2 invalid config or missing dependency; 130 interrupted.
@@ -33,8 +34,8 @@ app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode="rich",
     help=(
-        "[bold]RAGShift[/bold]: check a retrieval change before it ships. How small can the "
-        "index get, and did that new model or chunk size make search worse?"
+        "[bold]RAGShift[/bold]: find the best retrieval setup for your data, prove it, and "
+        "build it. Tune models, chunking, top-k and compression; gate every change in CI."
     ),
 )
 
@@ -59,6 +60,14 @@ shrink:
   min_agreement: 0.9          # label-free gate: keep >= 90% of the float32 top-k
   # price_per_gb_month: 0.25  # your vector-store price, for a $/month line
   # project_vectors: 100000000
+# `ragshift tune` tries every combination and keeps the best one that holds up on
+# held-out questions (needs labels). An empty list keeps the baseline's value.
+tune:
+  embedders:   [{model: BAAI/bge-small-en-v1.5}, {model: BAAI/bge-base-en-v1.5}]
+  chunkers:    [{size: 256, overlap: 32}, {size: 512, overlap: 64}]
+  retrievers:  [{kind: faiss}, {kind: hybrid}]
+  compression: [float32, int8, binary+rescore]
+build: {compression: float32, out: ragshift-index}   # tune's tuned.yaml fills these in
 """
 
 STARTER_TOY = """\
@@ -75,6 +84,11 @@ candidate:
 gate: {metric: ndcg@10, margin: 0.02, n_boot: 2000}
 recommend: {split_seed: 7, held_out: 0.5}
 shrink: {methods: [float16, int8, binary+rescore, binary], project_vectors: 10000000}
+tune:
+  chunkers:    [{size: 32, overlap: 0}, {size: 64, overlap: 8}]
+  embedders:   [{model: "hash:128"}, {model: "hash:512"}]
+  retrievers:  [{kind: faiss}, {kind: hybrid}, {kind: bm25}]
+  compression: [float32, int8, binary+rescore]
 """
 
 
@@ -155,9 +169,7 @@ def init(
     path.write_text(STARTER_TOY if toy else STARTER, encoding="utf-8")
     c = state.console
     c.print(f"[good]Wrote {path}[/good]")
-    c.print(
-        f"[muted]Next:[/muted] ragshift preview {path}   [muted]or[/muted] ragshift shrink {path}"
-    )
+    c.print(f"[muted]Next:[/muted] ragshift tune {path}   [muted]or[/muted] ragshift shrink {path}")
 
 
 @app.command()
@@ -224,6 +236,86 @@ def shrink(
         render_shrink(c, result)
         c.print(f"[muted]Report and proof:[/muted] {result.out_dir}")
     raise typer.Exit(0 if result.chosen is not None else 1)
+
+
+@app.command()
+def tune(
+    config: Path = typer.Argument(..., help="Path to ragshift.yaml with a tune: section."),
+    out: Path | None = typer.Option(
+        None, "--out", help="Folder for report.md, proof.json and tuned.yaml."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Print proof.json to stdout instead."),
+) -> None:
+    """Find the best setup: try every combination in tune:, check the pick on held-out data."""
+    from ragshift.api import tune as do_tune
+    from ragshift.ui import render_tune
+
+    cfg = _load(config)
+    c = state.console
+    if not json_out:
+        banner(c, "tune")
+    with LiveReporter(c, enabled=not (state.quiet or json_out)) as rep:
+        result = _guarded(lambda: do_tune(cfg, out_dir=out, reporter=rep))
+    if json_out:
+        _print_json(result.out_dir / "proof.json" if result.out_dir else None)
+        return
+    render_tune(c, result)
+    c.print(f"[muted]Report, proof and tuned.yaml:[/muted] {result.out_dir}")
+    c.print(f"[muted]Next:[/muted] ragshift build {result.out_dir / 'tuned.yaml'}")
+
+
+@app.command()
+def build(
+    config: Path = typer.Argument(..., help="ragshift.yaml or a tuned.yaml; builds the baseline."),
+    out: Path | None = typer.Option(None, "--out", help="Index folder (default: build.out)."),
+    compression: str | None = typer.Option(
+        None, "--compression", "-c", help="Override build.compression, e.g. int8 or binary+rescore."
+    ),
+) -> None:
+    """Build the pipeline as a searchable index folder: chunks, compressed vectors, manifest."""
+    from ragshift.api import build as do_build
+    from ragshift.shrink.methods import SpecError, parse_method
+    from ragshift.ui import render_build
+
+    if compression is not None:
+        try:
+            parse_method(compression)
+        except SpecError as err:
+            raise _fail(f"--compression: {err}", 2) from None
+    cfg = _load(config)
+    c = state.console
+    banner(c, "build")
+    with LiveReporter(c, enabled=not state.quiet) as rep:
+        result = _guarded(lambda: do_build(cfg, out, compression=compression, reporter=rep))
+    render_build(c, result)
+
+
+@app.command()
+def search(
+    index: Path = typer.Argument(..., help="An index folder from `ragshift build`."),
+    query: str = typer.Argument(..., help="The question."),
+    k: int | None = typer.Option(
+        None, "-k", "--top-k", min=1, help="Results (default: the tested top_k)."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Print results as JSON."),
+) -> None:
+    """Search a built index."""
+    import json
+
+    from ragshift.index import Index, IndexLoadError
+    from ragshift.ui import render_hits
+
+    try:
+        idx = _guarded(lambda: Index.load(index))
+    except IndexLoadError as err:
+        raise _fail(str(err), 2, "Rebuild it with `ragshift build`.") from None
+    hits = _guarded(lambda: idx.search(query, k=k))
+    if json_out:
+        sys.stdout.write(
+            json.dumps([h.as_dict() for h in hits], ensure_ascii=False, indent=2) + "\n"
+        )
+        return
+    render_hits(state.console, query, hits)
 
 
 @app.command()
@@ -308,7 +400,9 @@ def recommend_cmd(
 
 
 @app.command()
-def verify(proof: Path = typer.Argument(..., help="A proof.json from run or shrink.")) -> None:
+def verify(
+    proof: Path = typer.Argument(..., help="A proof.json from run, shrink or tune."),
+) -> None:
     """Check that a proof.json was not edited after it was written."""
     from ragshift.proofcheck import verify_proof
 
@@ -356,7 +450,8 @@ def _print_json(path: Path | None) -> None:
 @app.command()
 def bench(
     suite: str = typer.Option(
-        "migration", help="migration (planted faults), shrink (verdicts) or speed (FAISS timing)."
+        "migration",
+        help="migration (planted faults), shrink (verdicts), tune (held-out picks) or speed.",
     ),
     dataset: str = typer.Option(
         "scifact", help="BEIR dataset name(s), comma-separated for shrink; or 'toy'."
@@ -372,7 +467,8 @@ def bench(
     out: Path = typer.Option(Path("bench_results.md"), help="Markdown results file."),
 ) -> None:
     """Benchmarks: [bold]migration[/bold] (planted faults), [bold]shrink[/bold] (label-free
-    vs labelled verdicts) or [bold]speed[/bold] (search time per method)."""
+    vs labelled verdicts), [bold]tune[/bold] (do picks hold on held-out questions) or
+    [bold]speed[/bold] (search time per method)."""
     c = state.console
     if suite == "migration":
         from ragshift.bench.migrationbench import bench_markdown, run_bench
@@ -395,6 +491,14 @@ def bench(
                 lambda: run_shrinkbench(names, models, max_queries=max_queries, reporter=rep)
             )
         md = shrinkbench_markdown(srows, models)
+    elif suite == "tune":
+        from ragshift.bench.tunebench import run_tunebench, tunebench_markdown
+
+        names = tuple(d.strip() for d in dataset.split(",") if d.strip())
+        banner(c, f"TuneBench on {', '.join(names)}")
+        with LiveReporter(c, enabled=not state.quiet) as rep:
+            trows = _guarded(lambda: run_tunebench(names, reporter=rep))
+        md = tunebench_markdown(trows)
     elif suite == "speed":
         from ragshift.bench.shrinkbench import run_speedbench, speedbench_markdown
 
@@ -410,7 +514,7 @@ def bench(
                 raise _fail(str(err), 2) from None
         md = speedbench_markdown(prow)
     else:
-        raise _fail(f"unknown suite {suite!r}", 2, "Use --suite migration, shrink or speed.")
+        raise _fail(f"unknown suite {suite!r}", 2, "Use --suite migration, shrink, tune or speed.")
     out.write_text(md, encoding="utf-8")
     c.print(md)
     c.print(f"[muted]Wrote {out}[/muted]")

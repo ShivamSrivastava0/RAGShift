@@ -179,6 +179,60 @@ class ShrinkConfig(_Model):
         return out
 
 
+def _check_spec(spec: str) -> str:
+    from ragshift.shrink.methods import SpecError, parse_method
+
+    try:
+        return parse_method(spec).spec
+    except SpecError as err:
+        raise ValueError(str(err)) from None
+
+
+class TuneConfig(_Model):
+    """`ragshift tune`: try every combination of these and pick the best tested setup.
+
+    Each list holds options; an empty list keeps the baseline's value. Chunker and
+    retriever options are merged onto the baseline's; an embedder option replaces it.
+    """
+
+    chunkers: list[dict[str, Any]] = Field(default_factory=list)
+    embedders: list[dict[str, Any]] = Field(default_factory=list)
+    retrievers: list[dict[str, Any]] = Field(default_factory=list)
+    top_k: list[int] = Field(default_factory=list)
+    compression: list[str] = Field(default_factory=lambda: ["float32"])
+    # A guard against grids that would take hours: setups = product of the list lengths.
+    max_setups: int = Field(200, ge=1, le=5000)
+
+    @field_validator("compression")
+    @classmethod
+    def _compression(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for spec in v or ["float32"]:
+            s = _check_spec(spec)
+            if s not in out:
+                out.append(s)
+        return out
+
+    @field_validator("top_k")
+    @classmethod
+    def _top_k(cls, v: list[int]) -> list[int]:
+        if any(k < 1 or k > 1000 for k in v):
+            raise ValueError("tune.top_k values must be between 1 and 1000")
+        return sorted(set(v))
+
+
+class BuildConfig(_Model):
+    """`ragshift build`: write the baseline pipeline as a ready-to-search index."""
+
+    compression: str = "float32"
+    out: str = "ragshift-index"
+
+    @field_validator("compression")
+    @classmethod
+    def _compression(cls, v: str) -> str:
+        return _check_spec(v)
+
+
 class RagShiftConfig(_Model):
     dataset: DatasetConfig = Field(default_factory=DatasetConfig)
     baseline: PipelineConfig
@@ -187,6 +241,8 @@ class RagShiftConfig(_Model):
     costs: CostsConfig = Field(default_factory=CostsConfig)
     recommend: RecommendConfig = Field(default_factory=RecommendConfig)
     shrink: ShrinkConfig = Field(default_factory=ShrinkConfig)
+    tune: TuneConfig = Field(default_factory=TuneConfig)
+    build: BuildConfig = Field(default_factory=BuildConfig)
     cache_dir: str = ".ragshift"
 
     @model_validator(mode="before")

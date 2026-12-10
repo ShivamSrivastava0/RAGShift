@@ -34,6 +34,8 @@ def verify_proof(path: str | Path) -> ProofCheck:
     kind = str(data.get("kind", "run"))
     if kind == "shrink":
         verdict = f"ship {data['chosen']}" if data.get("chosen") else "keep float32"
+    elif kind == "tune":
+        verdict = f"use {data.get('chosen')}" if data.get("switch") else "keep the baseline"
     else:
         v = data.get("verdict")
         verdict = v.get("verdict") if isinstance(v, dict) else None
