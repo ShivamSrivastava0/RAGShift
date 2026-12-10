@@ -69,7 +69,14 @@ All notable changes are listed here. The format follows
   "Loading <model>" step shows instead.
 
 ### Fixed
-- Error panels dropped bracketed text such as `ragshift[models]` (read as Rich markup).
+- Error panels and `ragshift doctor` dropped bracketed text such as `ragshift[models]`
+  (read as Rich markup).
+- `dims:N` on vectors with N or fewer dimensions truncated nothing yet was listed as a
+  passing compression. It is now skipped with a note; if no method is left, the run
+  stops with a config error instead of reporting "no compression passed".
+- Error messages name the real source: the config file's own name (not always
+  "ragshift.yaml"), or `--methods` when the typo is on the command line. A missing
+  config file suggests `ragshift init`.
 
 ## [0.3.0] - 2026-12-09
 

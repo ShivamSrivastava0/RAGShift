@@ -29,6 +29,7 @@ from ragshift.progress import SILENT, Reporter
 from ragshift.shrink.analysis import (
     ShrinkResult,
     evaluate_method,
+    fit_to_dim,
     parse_methods,
     pick,
     sort_methods,
@@ -158,7 +159,7 @@ def shrink_vectors(
 
     qids = [f"q{i}" for i in range(queries.shape[0])]
     idx = bootstrap_indices(len(qids), cfg.gate.n_boot, cfg.gate.seed)
-    parsed = parse_methods(methods or cfg.shrink.methods)
+    parsed, methods_note = fit_to_dim(parse_methods(methods or cfg.shrink.methods), dim)
     candidates = cfg.shrink.rescore_multiplier * top_k
 
     rep.step(f"Reference search (float32): {len(qids):,} questions over {n:,} vectors")
@@ -188,6 +189,7 @@ def shrink_vectors(
         n_documents=n,
         source="vectors",
         queries_note=note,
+        methods_note=methods_note,
     )
     time_methods(result, docs, queries, rep.step)
     return result

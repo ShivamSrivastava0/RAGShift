@@ -164,3 +164,18 @@ def test_doctor_shows_install_hints_with_extras(monkeypatch):
     assert res.exit_code == 0
     assert "ragshift[models]" in res.output
     assert "ragshift[speed]" in res.output
+
+
+def test_truncation_to_full_width_is_skipped_not_reported_as_free():
+    rng = np.random.default_rng(3)
+    docs = rng.normal(size=(200, 64)).astype("float32")
+    res = shrink_vectors(docs, docs[:30] + 0.1, methods=["int8", "dims:64", "dims:128", "dims:32"])
+    specs = [m.method.spec for m in res.methods]
+    assert "dims:64" not in specs and "dims:128" not in specs and "dims:32" in specs
+    assert "dims:64" in res.methods_note and "64 dimensions" in res.methods_note
+
+
+def test_only_impossible_methods_is_a_config_error():
+    docs = np.random.default_rng(4).normal(size=(100, 64)).astype("float32")
+    with pytest.raises(ConfigError, match="need more than 64"):
+        shrink_vectors(docs, methods=["dims:64"])

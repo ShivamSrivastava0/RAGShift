@@ -405,6 +405,8 @@ def render_shrink(console: Console, r: ShrinkResult) -> None:
     )
     if r.queries_note:
         console.print(Text(r.queries_note, style="warn"))
+    if r.methods_note:
+        console.print(Text(r.methods_note, style="muted"))
     wide = console.width >= 100  # room for the size bar
     roomy = console.width >= 124  # and for the agreement interval
     t = Table(

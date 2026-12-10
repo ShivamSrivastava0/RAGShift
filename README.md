@@ -296,7 +296,7 @@ fails a CI gate by default, so this change would not have shipped unnoticed.
   search; a chunk two chunkers produce identically is embedded once. Nothing is pickled.
 - **One resampling plan per run.** The verdict, every Shapley interval and the
   recommender use the same bootstrap samples, so their intervals are comparable.
-- **Tested.** 106 tests run offline in seconds: the compression arithmetic, Hamming
+- **Tested.** 108 tests run offline in seconds: the compression arithmetic, Hamming
   scores, Shapley axioms against brute force, the no-op control, cache safety, the
   download guards and the claims the report is allowed to make.
 

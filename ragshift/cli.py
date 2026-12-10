@@ -97,10 +97,14 @@ def _fail(message: str, code: int, hint: str | None = None) -> typer.Exit:
 
 
 def _load(path: Path) -> RagShiftConfig:
+    if not path.exists():
+        raise _fail(
+            f"config file not found: {path}", 2, "Write a starter one with `ragshift init`."
+        )
     try:
         return load_config(path)
     except ConfigError as err:
-        raise _fail(str(err), 2, "Check the field names against `ragshift init`.") from None
+        raise _fail(str(err), 2, "Compare the field names with `ragshift init`.") from None
 
 
 def _guarded(work: Callable[[], T]) -> T:
@@ -328,11 +332,17 @@ def verify(proof: Path = typer.Argument(..., help="A proof.json from run or shri
 
 def _load_override(cfg: RagShiftConfig, specs: list[str]) -> RagShiftConfig:
     from ragshift.config import parse_config
+    from ragshift.shrink.methods import SpecError, parse_method
 
+    for spec in specs:  # a typo in --methods should point at the option, not the file
+        try:
+            parse_method(spec)
+        except SpecError as err:
+            raise _fail(f"--methods: {err}", 2) from None
     data = cfg.model_dump()
     data["shrink"]["methods"] = specs
     try:
-        return parse_config(data)
+        return parse_config(data, source="--methods")
     except ConfigError as err:
         raise _fail(str(err), 2) from None
 

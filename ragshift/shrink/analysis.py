@@ -86,6 +86,7 @@ class ShrinkResult:
     queries_note: str | None = None  # how the questions were obtained, when not real queries
     reference_speed: Speed | None = None  # float32 FAISS search time, when measured
     speed_note: str | None = None  # why speed is missing, or what it covers
+    methods_note: str | None = None  # methods skipped because they cannot apply
     cache_stats: dict = field(default_factory=dict)
     created: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H-%M-%S"))
     version: str = __version__
@@ -165,6 +166,24 @@ def parse_methods(specs: list[str]) -> list[Method]:
         if not m.is_reference and m not in parsed:
             parsed.append(m)
     return parsed
+
+
+def fit_to_dim(methods: list[Method], dim: int) -> tuple[list[Method], str | None]:
+    """Drop `dims:N` methods with N >= dim: truncating to the full width changes nothing,
+    so it would be reported as a free, perfect compression that does not exist."""
+    kept = [m for m in methods if m.dims is None or m.dims < dim]
+    skipped = [m.spec for m in methods if m not in kept]
+    if not kept:
+        raise ConfigError(
+            "No compression method to try"
+            + (f": {', '.join(skipped)} need more than {dim} dimensions." if skipped else ".")
+        )
+    if not skipped:
+        return kept, None
+    return kept, (
+        f"Skipped {', '.join(skipped)}: the vectors have only {dim} dimensions, "
+        "so there is nothing to truncate."
+    )
 
 
 def evaluate_method(
@@ -285,6 +304,7 @@ def run_shrink(
     ref_rank = eng.rank(p)
     vectors = eng.passage_vectors(p.chunker, p.embedder)["vectors"]  # type: ignore[arg-type]
     n_vec, dim = int(vectors.shape[0]), int(vectors.shape[1])
+    parsed, methods_note = fit_to_dim(parsed, dim)
     qids = eng.qids
     k = p.retriever.top_k
     idx = bootstrap_indices(len(qids), gate.n_boot, gate.seed)
@@ -323,6 +343,7 @@ def run_shrink(
         data_fingerprint=eng.data_fp,
         dataset_name=eng.dataset.name,
         n_documents=len(eng.dataset.corpus),
+        methods_note=methods_note,
         cache_stats=eng.cache.stats(),
     )
     time_methods(result, vectors, eng.query_vectors(p), say)

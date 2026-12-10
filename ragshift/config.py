@@ -224,19 +224,19 @@ def merge_pipeline(base: dict[str, Any], override: dict[str, Any]) -> dict[str, 
     return out
 
 
-def format_validation_error(err: ValidationError) -> str:
-    lines = ["ragshift.yaml is not valid:"]
+def format_validation_error(err: ValidationError, source: str = "the config") -> str:
+    lines = [f"{source} is not valid:"]
     for e in err.errors():
         loc = ".".join(str(p) for p in e["loc"]) or "(top level)"
         lines.append(f"  - {loc}: {e['msg']}")
     return "\n".join(lines)
 
 
-def parse_config(data: dict[str, Any]) -> RagShiftConfig:
+def parse_config(data: dict[str, Any], source: str = "the config") -> RagShiftConfig:
     try:
         return RagShiftConfig.model_validate(data)
     except ValidationError as err:
-        raise ConfigError(format_validation_error(err)) from None
+        raise ConfigError(format_validation_error(err, source)) from None
 
 
 def load_config(path: str | Path) -> RagShiftConfig:
@@ -249,4 +249,4 @@ def load_config(path: str | Path) -> RagShiftConfig:
         raise ConfigError(f"could not parse {path}: {err}") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must contain a mapping at the top level")
-    return parse_config(data)
+    return parse_config(data, source=str(path))

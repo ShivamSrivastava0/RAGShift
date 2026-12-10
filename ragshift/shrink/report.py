@@ -58,6 +58,8 @@ def markdown(r: ShrinkResult) -> str:
     ]
     if r.queries_note:
         out += [f"> ⚠️ {r.queries_note}", ""]
+    if r.methods_note:
+        out += [f"> {r.methods_note}", ""]
     head = f"| method | index | vs float32 | kept top-{r.top_k} | CI |"
     sep = "|---|---|---|---|---|"
     if r.has_labels:
@@ -236,6 +238,7 @@ def proof(r: ShrinkResult) -> dict:
         "config_hash": r.config.fingerprint(),
         "pipeline_hash": r.pipeline.fingerprint() if r.pipeline is not None else None,
         "queries_note": r.queries_note,
+        "methods_note": r.methods_note,
         "dataset": {
             "name": r.dataset_name,
             "fingerprint": r.data_fingerprint,
