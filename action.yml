@@ -1,7 +1,5 @@
 name: RAGShift
-description: >-
-  Check a RAG retrieval change or an index compression before it ships. Posts the report
-  to the job summary and fails the job when the gate fails.
+description: Check a vector index compression or RAG retrieval change before it ships; fails the job if search gets worse.
 author: Shivam Srivastava
 branding:
   icon: shield
